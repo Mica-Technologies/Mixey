@@ -313,6 +313,13 @@ impl EngineControl {
         Ok(())
     }
 
+    pub fn mix_muted(&self, mix: usize) -> Option<bool> {
+        self.shared
+            .mix_mute
+            .get(mix)
+            .map(|m| m.load(Ordering::Relaxed))
+    }
+
     /// Gain of `channel` inside `mix` (the routing-matrix cell).
     pub fn set_send(&self, mix: usize, channel: usize, gain: f32) -> Result<(), OutOfRange> {
         self.send_cell(mix, channel)?.set(sanitize_gain(gain));

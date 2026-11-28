@@ -1,20 +1,19 @@
-//! `mixey`: the engine process. For now a command-line tool; the background service and the IPC
-//! the desktop app talks to come later.
+//! `mixey`: the command-line front end. Audio runs through `mixey-session`; this file only
+//! parses arguments, prints, and reads live commands from the terminal.
 
-mod chain;
-mod runner;
-mod session;
-
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use mixey_dsp::EqSettings;
 use mixey_host::{AudioHost, Direction};
 use mixey_presets::Preset;
-
-use runner::{SAMPLE_RATE, load_apo, run_session};
-use session::SessionConfig;
+use mixey_session::{CHANNELS, MIXES, Reply, RunningSession, SAMPLE_RATE, SessionConfig, load_apo};
 
 #[derive(Parser)]
 #[command(
@@ -150,13 +149,146 @@ fn main() -> Result<()> {
         } => {
             let mut session = SessionConfig::load(&config)?;
             session.muted |= muted;
-            run_session(platform_host()?.as_ref(), &session, seconds)
+            run(platform_host()?.as_ref(), &session, seconds)
         }
-        Command::Route(args) => {
-            run_session(platform_host()?.as_ref(), &args.to_session(), args.seconds)
-        }
+        Command::Route(args) => run(platform_host()?.as_ref(), &args.to_session(), args.seconds),
         Command::Check { file } => check(&file),
     }
+}
+
+/// Runs a session in the terminal: prints the wiring, a status line every second, and applies
+/// commands typed on stdin.
+fn run(host: &dyn AudioHost, config: &SessionConfig, seconds: Option<u64>) -> Result<()> {
+    let session = RunningSession::start(host, config)?;
+    let summary = session.summary();
+    for warning in &summary.warnings {
+        eprintln!("{warning}");
+    }
+    let master = summary.outputs.iter().find(|o| o.master);
+    println!("Inputs:");
+    for input in &summary.inputs {
+        let how = if input.loopback {
+            "loopback"
+        } else {
+            "capture"
+        };
+        let effects = if input.effects.is_empty() {
+            "no effects".to_owned()
+        } else {
+            input.effects.join(" -> ")
+        };
+        println!(
+            "  {:<5} <- {} ({how}); {effects}; about {:.0} ms to the {} mix",
+            input.channel,
+            input.device,
+            input.latency_ms,
+            master.map_or("master", |m| m.mix.as_str())
+        );
+    }
+    println!("Outputs:");
+    for output in &summary.outputs {
+        if output.master {
+            println!("  {:<8} -> {} (clock master)", output.mix, output.device);
+        } else {
+            println!(
+                "  {:<8} -> {} (+{:.0} ms)",
+                output.mix, output.device, output.extra_latency_ms
+            );
+        }
+    }
+    if config.muted {
+        println!("All mixes start muted (meters still show the inputs). Type `unmute-mix <mix>`.");
+    }
+    println!("Type `help` for live commands, Ctrl+C or `quit` to stop.");
+
+    let running = Arc::new(AtomicBool::new(true));
+    {
+        let running = Arc::clone(&running);
+        ctrlc::set_handler(move || running.store(false, Ordering::Relaxed))
+            .context("installing Ctrl+C handler")?;
+    }
+    let commands = spawn_stdin_reader();
+    let started = Instant::now();
+    let mut last_status = Instant::now();
+    while running.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(100));
+        if let Some(e) = session.error() {
+            bail!("{e}");
+        }
+        while let Ok(line) = commands.try_recv() {
+            match session.command(&line) {
+                Ok(Reply::Quit) => running.store(false, Ordering::Relaxed),
+                Ok(Reply::Text(text)) => {
+                    if !text.is_empty() {
+                        println!("{text}");
+                    }
+                }
+                Err(e) => println!("error: {e}"),
+            }
+        }
+        if last_status.elapsed() >= Duration::from_secs(1) {
+            last_status = Instant::now();
+            println!("{}", status_line(&session));
+            let _ = std::io::stdout().flush();
+        }
+        if seconds.is_some_and(|s| started.elapsed().as_secs() >= s) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Reads lines from stdin on a separate thread. End of input (as when run without a terminal)
+/// only ends the reader, never the session.
+fn spawn_stdin_reader() -> mpsc::Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    rx
+}
+
+fn db(level: f32) -> String {
+    if level < 1e-5 {
+        "  -inf".to_owned()
+    } else {
+        format!("{:>6.1}", 20.0 * level.log10())
+    }
+}
+
+fn status_line(session: &RunningSession) -> String {
+    let control = session.control();
+    let mut parts = Vec::new();
+    let mut underruns = 0;
+    for (channel, stats) in session.input_stats() {
+        let peak = control.take_channel_peak(*channel).unwrap_or(0.0);
+        underruns += stats.underruns();
+        parts.push(format!(
+            "{} {} dB ({:+.0} ppm)",
+            CHANNELS[*channel],
+            db(peak),
+            stats.correction_ppm()
+        ));
+    }
+    for (mix, stats) in session.output_stats() {
+        underruns += stats.underruns();
+        parts.push(format!(
+            "->{} ({:+.0} ppm)",
+            MIXES[*mix],
+            stats.correction_ppm()
+        ));
+    }
+    parts.push(format!("underruns {underruns}"));
+    let overflow = session.output_overflow();
+    if overflow > 0 {
+        parts.push(format!("overflow {overflow}"));
+    }
+    parts.join(" | ")
 }
 
 fn is_apo_file(path: &Path) -> bool {
@@ -167,7 +299,10 @@ fn is_apo_file(path: &Path) -> bool {
 
 fn check(path: &Path) -> Result<()> {
     if is_apo_file(path) {
-        let eq = load_apo(path)?;
+        let (eq, warnings) = load_apo(path)?;
+        for warning in warnings {
+            eprintln!("{warning}");
+        }
         println!(
             "Equalizer APO / AutoEQ file: preamp {:+.1} dB",
             eq.preamp_db
@@ -177,7 +312,8 @@ fn check(path: &Path) -> Result<()> {
         let preset = Preset::load(path).with_context(|| format!("reading {}", path.display()))?;
         println!("Preset {:?}", preset.name.as_deref().unwrap_or("(unnamed)"));
         for (name, channel) in &preset.channels {
-            let stages = chain::build_chain(channel, name == "mic", SAMPLE_RATE).labels();
+            let stages =
+                mixey_session::chain::build_chain(channel, name == "mic", SAMPLE_RATE).labels();
             println!("  {name}: {}", stages.join(" -> "));
             if let Some(eq) = &channel.eq {
                 print_eq(eq);
@@ -209,7 +345,7 @@ fn platform_host() -> Result<Box<dyn AudioHost>> {
 
 #[cfg(not(windows))]
 fn platform_host() -> Result<Box<dyn AudioHost>> {
-    anyhow::bail!("this platform's audio host is not built yet (PipeWire support is planned)")
+    bail!("this platform's audio host is not built yet (PipeWire support is planned)")
 }
 
 fn list_devices(host: &dyn AudioHost) -> Result<()> {

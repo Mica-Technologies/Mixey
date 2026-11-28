@@ -1,6 +1,6 @@
 [package]
 name = "mixey-daemon"
-description = "Mixey engine process (headless); the UI talks to it"
+description = "The mixey command-line tool"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,14 +14,10 @@ path = "src/main.rs"
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 ctrlc = "3.5.3"
-mixey-core.workspace = true
-mixey-denoise.workspace = true
 mixey-dsp.workspace = true
 mixey-host.workspace = true
 mixey-presets.workspace = true
-mixey-voice.workspace = true
-serde = { version = "1.0.229", features = ["derive"] }
-toml = "1.2.3"
+mixey-session.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 mixey-host-win.workspace = true

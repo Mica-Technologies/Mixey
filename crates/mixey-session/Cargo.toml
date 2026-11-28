@@ -1,0 +1,18 @@
+[package]
+name = "mixey-session"
+description = "Mixey sessions: device wiring, effect chains, a controllable running engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+mixey-core.workspace = true
+mixey-denoise.workspace = true
+mixey-dsp.workspace = true
+mixey-host.workspace = true
+mixey-presets.workspace = true
+mixey-voice = { workspace = true, features = ["serde"] }
+serde = { version = "1.0.229", features = ["derive"] }
+toml = "1.2.3"

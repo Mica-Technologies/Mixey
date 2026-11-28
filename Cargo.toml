@@ -9,6 +9,7 @@ members = [
     "crates/mixey-host-win",
     "crates/mixey-host-pw",
     "crates/mixey-voice",
+    "crates/mixey-session",
     "crates/mixey-daemon",
 ]
 
@@ -24,6 +25,7 @@ mixey-denoise = { path = "crates/mixey-denoise" }
 mixey-dsp = { path = "crates/mixey-dsp" }
 mixey-presets = { path = "crates/mixey-presets" }
 mixey-voice = { path = "crates/mixey-voice" }
+mixey-session = { path = "crates/mixey-session" }
 mixey-host = { path = "crates/mixey-host" }
 mixey-host-win = { path = "crates/mixey-host-win" }
 

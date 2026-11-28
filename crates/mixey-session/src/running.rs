@@ -1,0 +1,403 @@
+//! Starting a session and observing it while it runs.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use anyhow::{Context, Result, anyhow};
+use mixey_core::{Engine, EngineConfig, EngineControl, FRAME_CHANNELS};
+use mixey_dsp::EqSettings;
+use mixey_host::{
+    AudioHost, DriftReader, DriftStats, Pump, PumpInput, PumpOutput, PumpStats, Stream,
+    rtrb::RingBuffer,
+};
+use mixey_presets::{ChannelPreset, DenoiseChoice, Preset, parse_apo};
+use mixey_voice::{VoiceControl, VoiceSettings};
+use serde::Serialize;
+
+use crate::chain::build_chain;
+use crate::commands::{Reply, apply_command};
+use crate::config::{self, CHANNELS, MIXES, SessionConfig, channel_index};
+
+pub const SAMPLE_RATE: u32 = mixey_denoise::RNNOISE_SAMPLE_RATE;
+/// Steady-state buffer between each input device and the engine: 20 ms, which covers one
+/// device period of jitter on each side.
+const INPUT_TARGET_FRAMES: usize = 960;
+/// Same, between the engine and each secondary output device.
+const OUTPUT_TARGET_FRAMES: usize = 960;
+/// Playback buffer WASAPI is asked for (see `mixey-host-win`).
+const DEVICE_BUFFER_MS: f32 = 20.0;
+
+fn frames_ms(frames: usize) -> f32 {
+    frames as f32 * 1000.0 / SAMPLE_RATE as f32
+}
+
+/// Reads an Equalizer APO / AutoEQ file. Returns the settings and anything that could not be
+/// imported.
+pub fn load_apo(path: &Path) -> Result<(EqSettings, Vec<String>)> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let import = parse_apo(&text);
+    let warnings = import
+        .warnings
+        .into_iter()
+        .map(|w| format!("{}: {w}", path.display()))
+        .collect();
+    Ok((import.settings, warnings))
+}
+
+/// The effects for one channel: the preset's section, then the session's overrides.
+fn channel_settings(
+    config: &SessionConfig,
+    preset: Option<&Preset>,
+    name: &str,
+    warnings: &mut Vec<String>,
+) -> Result<ChannelPreset> {
+    let mut settings = preset
+        .and_then(|p| p.channel(name))
+        .cloned()
+        .unwrap_or_default();
+    if let Some(path) = config.eq.get(name) {
+        let (eq, eq_warnings) = load_apo(path)?;
+        settings.eq = Some(eq);
+        warnings.extend(eq_warnings);
+    }
+    if config.denoise.iter().any(|c| c.eq_ignore_ascii_case(name)) {
+        settings.denoise = DenoiseChoice::Rnnoise;
+    }
+    Ok(settings)
+}
+
+/// One channel as wired in a running session.
+#[derive(Debug, Clone, Serialize)]
+pub struct InputSummary {
+    pub channel: String,
+    pub device: String,
+    pub loopback: bool,
+    pub effects: Vec<String>,
+    /// Estimated time from the input device to the master output.
+    pub latency_ms: f32,
+}
+
+/// One output mix as wired in a running session.
+#[derive(Debug, Clone, Serialize)]
+pub struct OutputSummary {
+    pub mix: String,
+    pub device: String,
+    /// The output whose clock drives the engine.
+    pub master: bool,
+    /// Extra time on top of the input latency (secondary outputs only).
+    pub extra_latency_ms: f32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionSummary {
+    pub inputs: Vec<InputSummary>,
+    pub outputs: Vec<OutputSummary>,
+    /// Things that were set up but not exactly as written (for example, skipped EQ lines).
+    pub warnings: Vec<String>,
+}
+
+/// A snapshot for meters and controls, taken once per UI refresh.
+#[derive(Debug, Clone, Serialize)]
+pub struct Status {
+    pub channels: Vec<ChannelStatus>,
+    pub mixes: Vec<MixStatus>,
+    /// Game/chat balance in the personal mix (-1 .. 1).
+    pub balance: f32,
+    pub voice: Option<VoiceSettings>,
+    pub underruns: u64,
+    pub overflow: u64,
+    /// Set when a device stopped; the session should then be restarted.
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ChannelStatus {
+    pub name: String,
+    /// Input device, when the session feeds this channel.
+    pub device: Option<String>,
+    pub volume: f32,
+    pub muted: bool,
+    /// Highest level since the previous snapshot (linear, after effects and fader).
+    pub peak: f32,
+    /// Clock correction on this input, in ppm.
+    pub correction_ppm: Option<f32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MixStatus {
+    pub name: String,
+    /// Output device, when the session plays this mix.
+    pub device: Option<String>,
+    pub volume: f32,
+    pub muted: bool,
+    /// Level of each channel in this mix, in channel order.
+    pub sends: Vec<f32>,
+    pub peak: f32,
+}
+
+/// Everything a session owns while it runs. Dropping it stops the audio.
+pub struct RunningSession {
+    // Declared first so the streams stop before anything they reference is dropped.
+    streams: Vec<(String, Box<dyn Stream>)>,
+    control: EngineControl,
+    voice: Option<VoiceControl>,
+    input_stats: Vec<(usize, Arc<DriftStats>)>,
+    output_stats: Vec<(usize, Arc<DriftStats>)>,
+    pump_stats: Arc<PumpStats>,
+    summary: SessionSummary,
+}
+
+impl RunningSession {
+    /// Opens every device and starts the audio.
+    pub fn start(host: &dyn AudioHost, config: &SessionConfig) -> Result<Self> {
+        let devices = host.devices().context("listing devices")?;
+        let plan = config::plan(config, &devices)?;
+        let preset = match &config.preset {
+            Some(path) => {
+                Some(Preset::load(path).with_context(|| format!("reading {}", path.display()))?)
+            }
+            None => None,
+        };
+
+        let (mut engine, control) = Engine::new(EngineConfig::sonar_layout(SAMPLE_RATE))?;
+        let mut warnings = Vec::new();
+        let mut voice = None;
+        let mut effect_lists = Vec::new();
+        for input in &plan.inputs {
+            let name = CHANNELS[input.channel];
+            let settings = channel_settings(config, preset.as_ref(), name, &mut warnings)?;
+            let chain = build_chain(&settings, name == "mic", SAMPLE_RATE);
+            let labels: Vec<String> = chain.labels().iter().map(|l| l.to_string()).collect();
+            if name == "mic" {
+                voice = chain.voice.clone();
+            }
+            for stage in chain.stages {
+                engine
+                    .push_processor(input.channel, stage.processor)
+                    .map_err(|_| anyhow!("bad channel"))?;
+            }
+            let effect_ms = frames_ms(engine.latency_frames(input.channel).unwrap_or(0));
+            effect_lists.push((labels, effect_ms));
+        }
+        for (name, volume) in &config.volume {
+            control
+                .set_channel_gain(channel_index(name)?, *volume)
+                .map_err(|_| anyhow!("bad channel"))?;
+        }
+        if let Some(balance) = config.balance {
+            control
+                .set_balance(0, balance)
+                .map_err(|_| anyhow!("no balance"))?;
+        }
+        if config.muted {
+            for mix in 0..MIXES.len() {
+                control
+                    .set_mix_mute(mix, true)
+                    .map_err(|_| anyhow!("bad mix"))?;
+            }
+        }
+
+        // Inputs: device -> ring buffer -> drift reader inside the pump.
+        let mut streams: Vec<(String, Box<dyn Stream>)> = Vec::new();
+        let mut input_stats = Vec::new();
+        let mut pump_inputs = Vec::new();
+        for input in &plan.inputs {
+            let (tx, rx) = RingBuffer::new(SAMPLE_RATE as usize * FRAME_CHANNELS);
+            let reader = DriftReader::new(rx, INPUT_TARGET_FRAMES, SAMPLE_RATE);
+            input_stats.push((input.channel, reader.stats()));
+            pump_inputs.push(PumpInput {
+                channel: input.channel,
+                reader,
+            });
+            let stream = host
+                .start_capture(&input.device.id, SAMPLE_RATE, tx)
+                .with_context(|| format!("opening {}", input.device.name))?;
+            streams.push((input.device.name.clone(), stream));
+        }
+
+        // Secondary outputs: pump -> ring buffer -> drift reader on the device's own thread.
+        let mut output_stats = Vec::new();
+        let mut pump_outputs = Vec::new();
+        for output in &plan.secondary {
+            let (tx, rx) = RingBuffer::new(SAMPLE_RATE as usize * FRAME_CHANNELS);
+            let mut reader = DriftReader::new(rx, OUTPUT_TARGET_FRAMES, SAMPLE_RATE);
+            output_stats.push((output.mix, reader.stats()));
+            pump_outputs.push(PumpOutput {
+                mix: output.mix,
+                producer: tx,
+            });
+            let stream = host
+                .start_render(
+                    &output.device.id,
+                    SAMPLE_RATE,
+                    Box::new(move |buf| reader.read(buf)),
+                )
+                .with_context(|| format!("opening {}", output.device.name))?;
+            streams.push((output.device.name.clone(), stream));
+        }
+
+        let mut pump = Pump::new(engine, pump_inputs, plan.master.mix, pump_outputs)?;
+        let pump_stats = pump.stats();
+        let master = host
+            .start_render(
+                &plan.master.device.id,
+                SAMPLE_RATE,
+                Box::new(move |buf| pump.fill(buf)),
+            )
+            .with_context(|| format!("opening {}", plan.master.device.name))?;
+        streams.push((plan.master.device.name.clone(), master));
+
+        // What is wired where, and roughly how long each path takes.
+        let base_ms = frames_ms(INPUT_TARGET_FRAMES + DriftReader::FILTER_DELAY_FRAMES)
+            + frames_ms(EngineConfig::sonar_layout(SAMPLE_RATE).max_block_frames)
+            + DEVICE_BUFFER_MS;
+        let secondary_ms =
+            frames_ms(OUTPUT_TARGET_FRAMES + DriftReader::FILTER_DELAY_FRAMES) + DEVICE_BUFFER_MS;
+        let inputs = plan
+            .inputs
+            .iter()
+            .zip(effect_lists)
+            .map(|(input, (effects, effect_ms))| InputSummary {
+                channel: CHANNELS[input.channel].to_owned(),
+                device: input.device.name.clone(),
+                loopback: input.loopback,
+                effects,
+                latency_ms: base_ms + effect_ms,
+            })
+            .collect();
+        let mut outputs = vec![OutputSummary {
+            mix: MIXES[plan.master.mix].to_owned(),
+            device: plan.master.device.name.clone(),
+            master: true,
+            extra_latency_ms: 0.0,
+        }];
+        outputs.extend(plan.secondary.iter().map(|o| OutputSummary {
+            mix: MIXES[o.mix].to_owned(),
+            device: o.device.name.clone(),
+            master: false,
+            extra_latency_ms: secondary_ms,
+        }));
+
+        Ok(Self {
+            streams,
+            control,
+            voice,
+            input_stats,
+            output_stats,
+            pump_stats,
+            summary: SessionSummary {
+                inputs,
+                outputs,
+                warnings,
+            },
+        })
+    }
+
+    pub fn summary(&self) -> &SessionSummary {
+        &self.summary
+    }
+
+    pub fn control(&self) -> &EngineControl {
+        &self.control
+    }
+
+    pub fn voice(&self) -> Option<&VoiceControl> {
+        self.voice.as_ref()
+    }
+
+    /// Runs a live command (`vol game 0.5`, `voice deep`, ...).
+    pub fn command(&self, line: &str) -> Result<Reply> {
+        apply_command(line, &self.control, self.voice.as_ref())
+    }
+
+    /// The first device that stopped, if any.
+    pub fn error(&self) -> Option<String> {
+        self.streams
+            .iter()
+            .find_map(|(name, stream)| stream.error().map(|e| format!("{name} stopped: {e}")))
+    }
+
+    pub fn input_stats(&self) -> &[(usize, Arc<DriftStats>)] {
+        &self.input_stats
+    }
+
+    pub fn output_stats(&self) -> &[(usize, Arc<DriftStats>)] {
+        &self.output_stats
+    }
+
+    pub fn output_overflow(&self) -> u64 {
+        self.pump_stats.output_overflow()
+    }
+
+    /// Takes a snapshot. Peaks are "since the previous snapshot", so call this from one place.
+    pub fn status(&self) -> Status {
+        let c = &self.control;
+        let input_device = |channel: &str| {
+            self.summary
+                .inputs
+                .iter()
+                .find(|i| i.channel == channel)
+                .map(|i| i.device.clone())
+        };
+        let channels = CHANNELS
+            .iter()
+            .enumerate()
+            .map(|(i, name)| ChannelStatus {
+                name: (*name).to_owned(),
+                device: input_device(name),
+                volume: c.channel_gain(i).unwrap_or(0.0),
+                muted: c.channel_muted(i).unwrap_or(false),
+                peak: c.take_channel_peak(i).unwrap_or(0.0),
+                correction_ppm: self
+                    .input_stats
+                    .iter()
+                    .find(|(ch, _)| *ch == i)
+                    .map(|(_, s)| s.correction_ppm()),
+            })
+            .collect();
+        let mixes = MIXES
+            .iter()
+            .enumerate()
+            .map(|(m, name)| MixStatus {
+                name: (*name).to_owned(),
+                device: self
+                    .summary
+                    .outputs
+                    .iter()
+                    .find(|o| o.mix == *name)
+                    .map(|o| o.device.clone()),
+                volume: c.mix_gain(m).unwrap_or(0.0),
+                muted: c.mix_muted(m).unwrap_or(false),
+                sends: (0..CHANNELS.len())
+                    .map(|ch| c.send(m, ch).unwrap_or(0.0))
+                    .collect(),
+                peak: c.take_mix_peak(m).unwrap_or(0.0),
+            })
+            .collect();
+        let underruns = self
+            .input_stats
+            .iter()
+            .chain(&self.output_stats)
+            .map(|(_, s)| s.underruns())
+            .sum();
+        Status {
+            channels,
+            mixes,
+            balance: c.balance(0).unwrap_or(0.0),
+            voice: self.voice.as_ref().map(VoiceControl::settings),
+            underruns,
+            overflow: self.output_overflow(),
+            error: self.error(),
+        }
+    }
+}
+
+impl Drop for RunningSession {
+    fn drop(&mut self) {
+        // Stop the master (last) first, so the pump stops pulling before inputs close.
+        while let Some((_, stream)) = self.streams.pop() {
+            drop(stream);
+        }
+    }
+}

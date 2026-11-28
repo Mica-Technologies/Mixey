@@ -277,15 +277,11 @@ dependencies = [
  "anyhow",
  "clap",
  "ctrlc",
- "mixey-core",
- "mixey-denoise",
  "mixey-dsp",
  "mixey-host",
  "mixey-host-win",
  "mixey-presets",
- "mixey-voice",
- "serde",
- "toml",
+ "mixey-session",
 ]
 
 [[package]]
@@ -330,6 +326,21 @@ name = "mixey-presets"
 version = "0.1.0"
 dependencies = [
  "mixey-dsp",
+ "mixey-voice",
+ "serde",
+ "toml",
+]
+
+[[package]]
+name = "mixey-session"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "mixey-core",
+ "mixey-denoise",
+ "mixey-dsp",
+ "mixey-host",
+ "mixey-presets",
  "mixey-voice",
  "serde",
  "toml",

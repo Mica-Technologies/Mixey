@@ -35,6 +35,7 @@ const CHUNK: usize = 1024;
 
 /// What the voice changer does. The neutral default changes nothing.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct VoiceSettings {
     pub enabled: bool,
     /// Pitch shift in semitones (-24 .. 24); 12 is one octave.
