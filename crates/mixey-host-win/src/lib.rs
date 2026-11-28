@@ -3,6 +3,9 @@
 //! Each stream runs on its own thread, opens its device there (COM objects stay on the thread
 //! that made them) and asks Windows to convert to interleaved stereo `f32` at the engine's rate
 //! (`AUTOCONVERTPCM`), so the engine never sees device formats.
+//!
+//! Capturing from a *playback* device records what apps play to it (WASAPI loopback). That is
+//! how the playback side of a virtual cable, or any other playback device, becomes an input.
 
 #![cfg(windows)]
 
@@ -19,8 +22,10 @@ use wasapi::{DeviceEnumerator, SampleType, StreamMode, WaveFormat};
 
 /// Shared-mode buffer we ask for: 20 ms gives the engine room for one block of jitter.
 const BUFFER_HNS: i64 = 200_000;
-/// How long a stream waits for its device before giving up.
+/// How long a playback stream waits for its device before giving up.
 const EVENT_TIMEOUT_MS: u32 = 2_000;
+/// How often an idle capture stream wakes to check whether it should stop.
+const CAPTURE_POLL_MS: u32 = 200;
 
 fn err(context: &str, e: impl std::fmt::Display) -> HostError {
     HostError::new(format!("{context}: {e}"))
@@ -240,8 +245,10 @@ fn capture_loop(
     let _ = ready.send(Ok(()));
 
     while !stop.load(Ordering::Relaxed) {
-        if event.wait_for_event(EVENT_TIMEOUT_MS).is_err() {
-            return Err(HostError::new("capture device stopped delivering audio"));
+        // A loopback endpoint delivers nothing while no app plays to it, so a timeout just means
+        // silence. A device that really goes away fails in the packet calls below instead.
+        if event.wait_for_event(CAPTURE_POLL_MS).is_err() {
+            continue;
         }
         loop {
             match capture.get_next_packet_size() {

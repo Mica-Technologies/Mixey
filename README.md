@@ -8,8 +8,8 @@ Mixey is inspired by SteelSeries Sonar, but it is not tied to any brand of hardw
 asks you to sign in.
 
 > **Status: early development.** The audio engine, noise suppression, EQ, gate, compressor,
-> presets and a Windows command-line tool work today. The desktop app (mixer window and tray
-> icon) is not built yet. See the [Roadmap](#roadmap).
+> presets, multi-device sessions and a Windows command-line tool work today. The desktop app
+> (mixer window and tray icon) is not built yet. See the [Roadmap](#roadmap).
 
 ---
 
@@ -59,7 +59,9 @@ Mixey aims to give you the same everyday tools:
 | Noise gate | Silences the room between your words, with hysteresis, hold and range | Done |
 | Compressor and limiter | Evens out loud and quiet speech; stops clipping | Done |
 | Presets | Save and share per-channel settings as small TOML files | Done |
-| Streamer mode | A separate mix for your stream, independent of what you hear | Engine done, no UI yet |
+| Several devices at once | Every channel from its own device, every mix to its own device, clocks kept in sync | Done (`mixey run`) |
+| Loopback inputs | Any playback device (such as a cable's input side) can feed a channel | Done |
+| Streamer mode | A separate mix for your stream, independent of what you hear | Works in session files; no UI yet |
 | Desktop app | Mixer window with channel strips, meters, EQ curve; tray icon | Planned |
 | Voice changer | Deeper or higher voice, robot, radio and more, live on your mic | Planned |
 | Better noise suppression | DeepFilterNet, for keyboard clicks and voices in the background | Planned |
@@ -142,13 +144,54 @@ Send the game to the cable (Windows *Volume mixer* → the game → *Output devi
 then:
 
 ```powershell
-target\release\mixey.exe route --channel game --from "CABLE Output" --to "Headphones" --preset presets\footsteps.toml
+target\release\mixey.exe route --channel game --from "CABLE Input" --to "Headphones" --preset presets\footsteps.toml
 ```
 
-`mixey route` shows a live level meter. Press **Ctrl+C** to stop.
+`--from "CABLE Input"` names the cable's *playback* side: Mixey records what the game plays to
+it (WASAPI loopback). Any playback device works as an input this way, so one cable per channel
+is enough. Press **Ctrl+C** to stop.
 
-> One `route` handles one channel today. Running several channels at once, each to its own
-> device, arrives with the background service and desktop app.
+### 4. Run everything at once with a session file
+
+A session file says which device feeds each channel and which device plays each mix. Copy
+[`sessions/example.toml`](sessions/example.toml) to `sessions/my-session.toml` (git ignores
+it, since it names your devices), edit the device names, and run:
+
+```powershell
+target\release\mixey.exe run --config sessions\my-session.toml
+```
+
+```toml
+preset = "../presets/clean-mic.toml"
+balance = 0.0                 # game/chat balance in the personal mix
+
+[inputs]                      # channel = device
+game = "CABLE Input"          # playback device: recorded by loopback
+chat = "CABLE-A Input"
+mic = "default"
+
+[outputs]                     # mix = device
+personal = "Headphones"       # what you hear
+mic = "CABLE-B Input"         # your processed mic; Discord's input is "CABLE-B Output"
+
+[volume]
+game = 0.8
+```
+
+While it runs, type commands and press Enter:
+
+| Command | Effect |
+|---|---|
+| `vol game 0.5` | Channel volume (1 = unchanged, up to 4) |
+| `mute chat` / `unmute chat` | Mute a channel |
+| `mute-mix stream` / `unmute-mix stream` | Mute a whole mix |
+| `balance -0.5` | Game/chat balance: -1 only game, 0 both full, 1 only chat |
+| `send personal mic 0.3` | How much of a channel goes into a mix (here: hear yourself) |
+| `status` | Show every setting |
+| `quit` | Stop |
+
+Once a second Mixey prints each channel's level, the clock correction it applies to each
+device (see [Latency and CPU](#latency-and-cpu)) and a running count of underruns.
 
 ## Command-line reference
 
@@ -157,19 +200,34 @@ target\release\mixey.exe route --channel game --from "CABLE Output" --to "Headph
 Lists capture and playback devices, marks the defaults and any recognised virtual cables
 (VB-Cable, Voicemeeter, Virtual Audio Cable).
 
+### `mixey run`
+
+Runs a session file: all its channels, mixes and devices at once, with live commands (see
+[step 4](#4-run-everything-at-once-with-a-session-file)).
+
+| Option | Meaning |
+|---|---|
+| `--config <file.toml>` | The session file. Paths inside it are relative to the file. |
+| `--muted` | Start with every mix muted. Meters still show the inputs, so this is a silent way to test a setup. |
+| `--seconds <n>` | Stop after *n* seconds instead of waiting for Ctrl+C or `quit`. |
+
+Mixey refuses a session that would feed back into itself (a playback device used both as a
+loopback input and as an output), and one that sends two mixes to the same device.
+
 ### `mixey route`
 
-Routes one capture device through one Mixey channel to one playback device.
+Routes one device through one Mixey channel to one playback device: a one-channel session.
 
 | Option | Meaning |
 |---|---|
 | `--channel <game\|chat\|media\|aux\|mic>` | Channel the input feeds (default `game`). The mic channel plays its *mic mix*; others play the *personal mix*. |
-| `--from <device>` | Capture device: `default`, a device id, or any part of its name (case-insensitive). |
+| `--from <device>` | Input: `default`, a device id, or any part of its name (case-insensitive). Capture devices are matched first; a playback device is recorded by loopback. `loopback:<name>` forces a playback device. |
 | `--to <device>` | Playback device, matched the same way. |
 | `--preset <file.toml>` | Mixey preset; its section for this channel sets the effects. |
 | `--eq <file.txt>` | Equalizer APO / AutoEQ file; replaces the preset's EQ for this channel. |
 | `--denoise` | Turn on RNNoise for this channel even if the preset does not. |
 | `--volume <0.0-4.0>` | Channel volume; 1.0 is unchanged, 4.0 is +12 dB. |
+| `--muted` | Start with the output muted (the meter still shows the input). |
 | `--seconds <n>` | Stop after *n* seconds instead of waiting for Ctrl+C. |
 
 ### `mixey check <file>`
@@ -248,6 +306,13 @@ presets are already platform-independent and are tested on Linux in CI.
 ## Latency and CPU
 
 - The engine works in 10 ms blocks at 48 kHz.
+- Every device runs on its own clock, and two "48 kHz" devices really differ by tens to hundreds
+  of parts per million. Mixey keeps a 20 ms buffer per input and per extra output, and resamples
+  each by a tiny, continuously adjusted ratio (a 64-tap windowed-sinc filter) so the buffers never
+  run dry or overflow. The correction is far too small to hear as a pitch change, and the filter
+  is flat across the audible range.
+- Input to the headset takes roughly 50 ms (buffer, engine block, device buffer); `mixey run`
+  prints the estimate for each path. Extra outputs such as the virtual mic add about 40 ms.
 - RNNoise adds a constant 10 ms on any channel that uses it. The gate, EQ, compressor and limiter
   add no delay.
 - RNNoise is designed to be light on the CPU. Measured figures per channel will be published
@@ -258,8 +323,9 @@ presets are already platform-independent and are tested on Linux in CI.
 ## Roadmap
 
 1. **Effects and presets:** done (EQ, gate, compressor, limiter, presets, AutoEQ import).
-2. **Everyday Windows use:** several channels and outputs at once, capture from any playback
-   device (loopback), clock-drift correction between devices, per-app routing from Mixey itself.
+2. **Everyday Windows use:** done: several channels and outputs at once, loopback inputs,
+   clock-drift correction, session files, live commands. Next: per-app routing from Mixey
+   itself, lower latency.
 3. **Background service and desktop app:** a headless `mixey` service plus a mixer window and tray
    icon (Tauri, Material design), with channel strips, meters, an EQ curve editor and presets.
 4. **Voice changer:** pitch shift that still sounds human, plus robot, radio, echo and more.
@@ -309,6 +375,7 @@ cargo test --workspace         # runs the test suite
 | `crates/mixey-host-pw` | Linux audio through PipeWire (planned) |
 | `crates/mixey-daemon` | The `mixey` program |
 | `presets/` | Example presets |
+| `sessions/` | Example session file (your own sessions here are ignored by git) |
 
 ## Contributing
 

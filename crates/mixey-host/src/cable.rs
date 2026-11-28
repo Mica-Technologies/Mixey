@@ -66,7 +66,7 @@ mod tests {
                 Some(CableKind::VirtualAudioCable),
             ),
             ("Speakers (Realtek(R) Audio)", None),
-            ("Headset Earphone (Arctis Nova 7)", None),
+            ("Headset Earphone (USB Gaming Headset)", None),
         ];
         for (name, expected) in cases {
             assert_eq!(CableKind::detect(name), expected, "{name}");

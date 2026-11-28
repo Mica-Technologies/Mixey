@@ -27,3 +27,10 @@ mixey-host-win = { path = "crates/mixey-host-win" }
 
 [profile.release]
 debug = 1
+
+# The resampler and RNNoise run long simulations in tests; keep them fast in debug builds.
+[profile.dev.package.mixey-host]
+opt-level = 3
+
+[profile.dev.package.nnnoiseless]
+opt-level = 3

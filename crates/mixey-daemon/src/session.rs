@@ -1,0 +1,368 @@
+//! A session: which device feeds each channel, which device plays each mix, and the effects.
+//!
+//! ```toml
+//! preset = "presets/clean-mic.toml"   # optional, relative to this file
+//! balance = 0.0             # game/chat balance in the personal mix, -1 (game) .. 1 (chat)
+//!
+//! [inputs]                  # channel = device
+//! game = "CABLE Input"      # a playback device: Mixey records what apps play to it
+//! mic = "default"           # a microphone
+//!
+//! [outputs]                 # mix = device
+//! personal = "Headphones"   # what you hear
+//! mic = "CABLE-A Input"     # what Discord hears (set Discord's input to "CABLE-A Output")
+//!
+//! [volume]
+//! game = 0.8
+//! ```
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, anyhow, bail};
+use mixey_host::{DeviceInfo, Direction, find_device};
+use serde::Deserialize;
+
+/// Channel names, in the order of `EngineConfig::sonar_layout`.
+pub const CHANNELS: [&str; 5] = ["game", "chat", "media", "aux", "mic"];
+/// Mix names, in the order of `EngineConfig::sonar_layout`.
+pub const MIXES: [&str; 3] = ["personal", "stream", "mic"];
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionConfig {
+    /// Mixey preset with per-channel effects.
+    pub preset: Option<PathBuf>,
+    /// Channel name -> device ("default", an id, part of a name, or "loopback:<name>").
+    #[serde(default)]
+    pub inputs: BTreeMap<String, String>,
+    /// Mix name -> playback device.
+    #[serde(default)]
+    pub outputs: BTreeMap<String, String>,
+    /// Channel name -> volume (1.0 = unchanged, up to 4.0).
+    #[serde(default)]
+    pub volume: BTreeMap<String, f32>,
+    /// Channel name -> Equalizer APO / AutoEQ file, replacing the preset's EQ.
+    #[serde(default)]
+    pub eq: BTreeMap<String, PathBuf>,
+    /// Channels that get RNNoise even if the preset leaves it off.
+    #[serde(default)]
+    pub denoise: Vec<String>,
+    /// Game/chat balance in the personal mix.
+    pub balance: Option<f32>,
+    /// Start with every mix muted (for testing: meters still show the inputs).
+    #[serde(default)]
+    pub muted: bool,
+}
+
+impl SessionConfig {
+    /// Loads a session file. Relative paths inside it are taken relative to the file.
+    pub fn load(path: &Path) -> Result<Self> {
+        let text =
+            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        let mut config: SessionConfig =
+            toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        let base = path.parent().unwrap_or(Path::new("."));
+        let resolve = |p: &mut PathBuf| {
+            if p.is_relative() {
+                *p = base.join(&*p);
+            }
+        };
+        if let Some(preset) = &mut config.preset {
+            resolve(preset);
+        }
+        config.eq.values_mut().for_each(resolve);
+        Ok(config)
+    }
+}
+
+pub fn channel_index(name: &str) -> Result<usize> {
+    CHANNELS
+        .iter()
+        .position(|c| c.eq_ignore_ascii_case(name))
+        .ok_or_else(|| {
+            anyhow!(
+                "unknown channel {name:?} (channels: {})",
+                CHANNELS.join(", ")
+            )
+        })
+}
+
+pub fn mix_index(name: &str) -> Result<usize> {
+    MIXES
+        .iter()
+        .position(|m| m.eq_ignore_ascii_case(name))
+        .ok_or_else(|| anyhow!("unknown mix {name:?} (mixes: {})", MIXES.join(", ")))
+}
+
+#[derive(Debug, Clone)]
+pub struct PlannedInput {
+    pub channel: usize,
+    pub device: DeviceInfo,
+    /// Recording what is played to a playback device.
+    pub loopback: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct PlannedOutput {
+    pub mix: usize,
+    pub device: DeviceInfo,
+}
+
+/// The devices a session will open, checked against each other.
+#[derive(Debug, Clone)]
+pub struct SessionPlan {
+    pub inputs: Vec<PlannedInput>,
+    /// Drives the engine's clock; the personal mix when it has a device.
+    pub master: PlannedOutput,
+    pub secondary: Vec<PlannedOutput>,
+}
+
+/// Finds an input device. Capture devices win; otherwise a playback device is recorded by
+/// loopback. `loopback:<query>` forces a playback device.
+fn resolve_input(devices: &[DeviceInfo], spec: &str) -> Result<(DeviceInfo, bool)> {
+    if let Some(query) = spec.strip_prefix("loopback:") {
+        let device = find_device(devices, Direction::Render, query.trim())
+            .ok_or_else(|| anyhow!("no playback device matches {query:?} (see `mixey devices`)"))?;
+        return Ok((device.clone(), true));
+    }
+    if let Some(device) = find_device(devices, Direction::Capture, spec) {
+        return Ok((device.clone(), false));
+    }
+    if spec.eq_ignore_ascii_case("default") {
+        bail!("there is no default capture device");
+    }
+    find_device(devices, Direction::Render, spec)
+        .map(|d| (d.clone(), true))
+        .ok_or_else(|| anyhow!("no device matches {spec:?} (see `mixey devices`)"))
+}
+
+pub fn plan(config: &SessionConfig, devices: &[DeviceInfo]) -> Result<SessionPlan> {
+    if config.inputs.is_empty() {
+        bail!("the session has no inputs");
+    }
+    if config.outputs.is_empty() {
+        bail!("the session has no outputs");
+    }
+    for name in config
+        .volume
+        .keys()
+        .chain(config.eq.keys())
+        .chain(config.denoise.iter())
+    {
+        channel_index(name)?;
+    }
+
+    let mut inputs = Vec::new();
+    for (name, spec) in &config.inputs {
+        let channel = channel_index(name)?;
+        let (device, loopback) =
+            resolve_input(devices, spec).with_context(|| format!("input for {name}"))?;
+        inputs.push(PlannedInput {
+            channel,
+            device,
+            loopback,
+        });
+    }
+
+    let mut outputs = Vec::new();
+    for (name, spec) in &config.outputs {
+        let mix = mix_index(name)?;
+        let device = find_device(devices, Direction::Render, spec)
+            .ok_or_else(|| anyhow!("output for {name}: no playback device matches {spec:?}"))?;
+        if let Some(other) = outputs
+            .iter()
+            .find(|o: &&PlannedOutput| o.device.id == device.id)
+        {
+            bail!(
+                "mixes {} and {name} both go to {}; give each mix its own device",
+                MIXES[other.mix],
+                device.name
+            );
+        }
+        outputs.push(PlannedOutput {
+            mix,
+            device: device.clone(),
+        });
+    }
+
+    // Recording a playback device that Mixey also plays to would feed Mixey's output back
+    // into itself, growing louder until it howls.
+    for input in inputs.iter().filter(|i| i.loopback) {
+        if let Some(output) = outputs.iter().find(|o| o.device.id == input.device.id) {
+            bail!(
+                "feedback loop: {} records {} by loopback, and the {} mix plays to the same device",
+                CHANNELS[input.channel],
+                input.device.name,
+                MIXES[output.mix]
+            );
+        }
+    }
+
+    let master_index = outputs.iter().position(|o| o.mix == 0).unwrap_or_default();
+    let master = outputs.remove(master_index);
+    Ok(SessionPlan {
+        inputs,
+        master,
+        secondary: outputs,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn device(id: &str, name: &str, direction: Direction, is_default: bool) -> DeviceInfo {
+        DeviceInfo {
+            id: id.into(),
+            name: name.into(),
+            direction,
+            is_default,
+            cable: None,
+        }
+    }
+
+    fn devices() -> Vec<DeviceInfo> {
+        vec![
+            device("mic", "Microphone (USB Headset)", Direction::Capture, true),
+            device(
+                "cable-out",
+                "CABLE Output (VB-Audio Virtual Cable)",
+                Direction::Capture,
+                false,
+            ),
+            device(
+                "phones",
+                "Headphones (USB Headset)",
+                Direction::Render,
+                true,
+            ),
+            device(
+                "cable-in",
+                "CABLE Input (VB-Audio Virtual Cable)",
+                Direction::Render,
+                false,
+            ),
+            device(
+                "cable-a-in",
+                "CABLE-A Input (VB-Audio Cable A)",
+                Direction::Render,
+                false,
+            ),
+        ]
+    }
+
+    fn config(inputs: &[(&str, &str)], outputs: &[(&str, &str)]) -> SessionConfig {
+        SessionConfig {
+            inputs: inputs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            outputs: outputs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            ..SessionConfig::default()
+        }
+    }
+
+    #[test]
+    fn plans_a_typical_session() {
+        let plan = plan(
+            &config(
+                &[("game", "CABLE Input"), ("mic", "default")],
+                &[("mic", "CABLE-A Input"), ("personal", "Headphones")],
+            ),
+            &devices(),
+        )
+        .unwrap();
+        assert_eq!(plan.master.mix, 0);
+        assert_eq!(plan.master.device.id, "phones");
+        assert_eq!(plan.secondary.len(), 1);
+        assert_eq!(plan.secondary[0].device.id, "cable-a-in");
+        let game = plan.inputs.iter().find(|i| i.channel == 0).unwrap();
+        assert!(game.loopback, "a playback device is recorded by loopback");
+        assert_eq!(game.device.id, "cable-in");
+        let mic = plan.inputs.iter().find(|i| i.channel == 4).unwrap();
+        assert!(!mic.loopback);
+        assert_eq!(mic.device.id, "mic");
+    }
+
+    #[test]
+    fn capture_devices_win_and_loopback_can_be_forced() {
+        let devs = devices();
+        // "CABLE" matches the capture side first.
+        let (d, loopback) = resolve_input(&devs, "CABLE").unwrap();
+        assert_eq!((d.id.as_str(), loopback), ("cable-out", false));
+        let (d, loopback) = resolve_input(&devs, "loopback:Headphones").unwrap();
+        assert_eq!((d.id.as_str(), loopback), ("phones", true));
+    }
+
+    #[test]
+    fn rejects_feedback_loops() {
+        let err = plan(
+            &config(
+                &[("game", "loopback:Headphones")],
+                &[("personal", "Headphones")],
+            ),
+            &devices(),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("feedback loop"), "{err}");
+    }
+
+    #[test]
+    fn rejects_bad_names_and_shared_outputs() {
+        let devs = devices();
+        assert!(
+            plan(
+                &config(&[("music", "default")], &[("personal", "Headphones")]),
+                &devs
+            )
+            .is_err()
+        );
+        assert!(
+            plan(
+                &config(&[("game", "default")], &[("monitor", "Headphones")]),
+                &devs
+            )
+            .is_err()
+        );
+        assert!(
+            plan(
+                &config(
+                    &[("mic", "default")],
+                    &[("personal", "Headphones"), ("stream", "Headphones")]
+                ),
+                &devs
+            )
+            .is_err()
+        );
+        assert!(plan(&config(&[], &[("personal", "Headphones")]), &devs).is_err());
+        let mut c = config(&[("game", "default")], &[("personal", "Headphones")]);
+        c.volume.insert("drums".into(), 1.0);
+        assert!(plan(&c, &devs).is_err());
+    }
+
+    #[test]
+    fn without_a_personal_output_the_first_output_is_master() {
+        let plan = plan(
+            &config(&[("mic", "default")], &[("mic", "CABLE Input")]),
+            &devices(),
+        )
+        .unwrap();
+        assert_eq!(plan.master.mix, 2);
+        assert!(plan.secondary.is_empty());
+    }
+
+    #[test]
+    fn shipped_sample_session_parses() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sessions/example.toml");
+        let config = SessionConfig::load(&path).unwrap();
+        assert!(!config.inputs.is_empty() && !config.outputs.is_empty());
+        assert!(
+            config.preset.unwrap().exists(),
+            "preset path resolves relative to the file"
+        );
+    }
+}

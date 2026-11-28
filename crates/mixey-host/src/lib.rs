@@ -6,10 +6,12 @@
 //! blocks into whatever buffer sizes the output device asks for.
 
 pub mod cable;
+pub mod drift;
 pub mod pump;
 
 pub use cable::CableKind;
-pub use pump::{Pump, PumpStats};
+pub use drift::{DriftReader, DriftStats};
+pub use pump::{Pump, PumpInput, PumpOutput, PumpStats};
 pub use rtrb;
 
 use std::fmt;
@@ -63,7 +65,8 @@ pub trait AudioHost {
     fn devices(&self) -> Result<Vec<DeviceInfo>, HostError>;
 
     /// Records from `device_id`, pushing interleaved stereo samples into `sink`. Samples that do
-    /// not fit are dropped.
+    /// not fit are dropped. `device_id` may be a playback device: the stream then records what
+    /// is played to it (loopback), and delivers nothing while it is idle.
     fn start_capture(
         &self,
         device_id: &str,

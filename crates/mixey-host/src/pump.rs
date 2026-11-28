@@ -1,90 +1,105 @@
-//! Moves audio from capture ring buffers through the engine to an output device.
+//! Moves audio from the inputs through the engine to the outputs.
+//!
+//! One output device is the *master*: its playback callback calls [`Pump::fill`], which runs the
+//! engine one block at a time. Every input reaches the engine through a [`DriftReader`], which
+//! corrects for the input device's clock. Other output mixes are pushed into ring buffers, and
+//! each of their devices reads its ring through its own `DriftReader`.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use mixey_core::{Engine, FRAME_CHANNELS};
-use rtrb::Consumer;
+use rtrb::Producer;
 
 use crate::HostError;
+use crate::drift::DriftReader;
 
 /// Most channels and mixes a [`Pump`] handles (it keeps its slice tables on the stack).
 pub const MAX_CHANNELS: usize = 16;
 pub const MAX_MIXES: usize = 8;
 
-/// Above this many blocks waiting in an input, the oldest audio is dropped (bounds latency).
-const MAX_BUFFERED_BLOCKS: usize = 6;
-/// How many blocks to keep after dropping.
-const KEEP_BLOCKS: usize = 2;
-
 /// Counters the control side can read while audio runs.
 #[derive(Debug, Default)]
 pub struct PumpStats {
-    /// Blocks in which an input had too little audio and played silence.
-    pub underruns: AtomicU64,
-    /// Samples dropped because an input ran too far ahead.
-    pub dropped_samples: AtomicU64,
     /// Blocks the engine has processed.
     pub blocks: AtomicU64,
+    /// Samples a secondary output could not take because its device fell behind.
+    pub output_overflow: AtomicU64,
 }
 
 impl PumpStats {
-    pub fn underruns(&self) -> u64 {
-        self.underruns.load(Ordering::Relaxed)
-    }
-
-    pub fn dropped_samples(&self) -> u64 {
-        self.dropped_samples.load(Ordering::Relaxed)
-    }
-
     pub fn blocks(&self) -> u64 {
         self.blocks.load(Ordering::Relaxed)
     }
+
+    pub fn output_overflow(&self) -> u64 {
+        self.output_overflow.load(Ordering::Relaxed)
+    }
 }
 
-/// Runs the engine one block at a time and hands one of its mixes to an output device.
-///
-/// Inputs and output may run on different device clocks. Until adaptive resampling lands, drift
-/// is absorbed crudely: a starved input plays a block of silence, and an input that runs ahead
-/// has its oldest audio dropped.
+/// An engine input: audio for `channel`, read through drift correction.
+pub struct PumpInput {
+    pub channel: usize,
+    pub reader: DriftReader,
+}
+
+/// A secondary output: every block of `mix` is pushed into `producer`.
+pub struct PumpOutput {
+    pub mix: usize,
+    pub producer: Producer<f32>,
+}
+
 pub struct Pump {
     engine: Engine,
-    inputs: Vec<Option<Consumer<f32>>>,
+    inputs: Vec<PumpInput>,
+    outputs: Vec<PumpOutput>,
     in_blocks: Vec<Vec<f32>>,
     out_blocks: Vec<Vec<f32>>,
-    output_mix: usize,
+    master_mix: usize,
     block_samples: usize,
     read_pos: usize,
     stats: Arc<PumpStats>,
 }
 
 impl Pump {
-    /// `inputs` has one entry per engine channel; `None` means the channel is silent.
     pub fn new(
         engine: Engine,
-        inputs: Vec<Option<Consumer<f32>>>,
-        output_mix: usize,
+        inputs: Vec<PumpInput>,
+        master_mix: usize,
+        outputs: Vec<PumpOutput>,
     ) -> Result<Self, HostError> {
-        if engine.channel_count() > MAX_CHANNELS || engine.mix_count() > MAX_MIXES {
+        let channels = engine.channel_count();
+        let mixes = engine.mix_count();
+        if channels > MAX_CHANNELS || mixes > MAX_MIXES {
             return Err(HostError::new("too many channels or mixes for the pump"));
         }
-        if inputs.len() != engine.channel_count() {
-            return Err(HostError::new(format!(
-                "{} inputs given for {} channels",
-                inputs.len(),
-                engine.channel_count()
-            )));
+        if master_mix >= mixes || outputs.iter().any(|o| o.mix >= mixes) {
+            return Err(HostError::new(
+                "an output refers to a mix that does not exist",
+            ));
         }
-        if output_mix >= engine.mix_count() {
-            return Err(HostError::new("output mix does not exist"));
+        let mut seen = [false; MAX_CHANNELS];
+        for input in &inputs {
+            if input.channel >= channels {
+                return Err(HostError::new(
+                    "an input refers to a channel that does not exist",
+                ));
+            }
+            if std::mem::replace(&mut seen[input.channel], true) {
+                return Err(HostError::new(format!(
+                    "channel {} has more than one input",
+                    input.channel
+                )));
+            }
         }
         let block_samples = engine.max_block_frames() * FRAME_CHANNELS;
         Ok(Self {
-            in_blocks: vec![vec![0.0; block_samples]; engine.channel_count()],
-            out_blocks: vec![vec![0.0; block_samples]; engine.mix_count()],
+            in_blocks: vec![vec![0.0; block_samples]; channels],
+            out_blocks: vec![vec![0.0; block_samples]; mixes],
             engine,
             inputs,
-            output_mix,
+            outputs,
+            master_mix,
             block_samples,
             read_pos: block_samples,
             stats: Arc::new(PumpStats::default()),
@@ -95,7 +110,7 @@ impl Pump {
         Arc::clone(&self.stats)
     }
 
-    /// Fills `out` (interleaved stereo) with the output mix. Never allocates or blocks.
+    /// Fills `out` (interleaved stereo) with the master mix. Never allocates or blocks.
     pub fn fill(&mut self, out: &mut [f32]) {
         let mut written = 0;
         while written < out.len() {
@@ -103,7 +118,7 @@ impl Pump {
                 self.run_block();
                 self.read_pos = 0;
             }
-            let mix = &self.out_blocks[self.output_mix];
+            let mix = &self.out_blocks[self.master_mix];
             let n = (out.len() - written).min(self.block_samples - self.read_pos);
             out[written..written + n].copy_from_slice(&mix[self.read_pos..self.read_pos + n]);
             written += n;
@@ -112,35 +127,8 @@ impl Pump {
     }
 
     fn run_block(&mut self) {
-        let block = self.block_samples;
-        for (input, buf) in self.inputs.iter_mut().zip(&mut self.in_blocks) {
-            let Some(consumer) = input else {
-                buf.fill(0.0);
-                continue;
-            };
-            let available = consumer.slots();
-            if available > MAX_BUFFERED_BLOCKS * block {
-                let excess = available - KEEP_BLOCKS * block;
-                let excess = excess - excess % FRAME_CHANNELS;
-                if let Ok(chunk) = consumer.read_chunk(excess) {
-                    chunk.commit_all();
-                    self.stats
-                        .dropped_samples
-                        .fetch_add(excess as u64, Ordering::Relaxed);
-                }
-            }
-            match consumer.read_chunk(block) {
-                Ok(chunk) => {
-                    let (a, b) = chunk.as_slices();
-                    buf[..a.len()].copy_from_slice(a);
-                    buf[a.len()..].copy_from_slice(b);
-                    chunk.commit_all();
-                }
-                Err(_) => {
-                    buf.fill(0.0);
-                    self.stats.underruns.fetch_add(1, Ordering::Relaxed);
-                }
-            }
+        for input in &mut self.inputs {
+            input.reader.read(&mut self.in_blocks[input.channel]);
         }
 
         let ins: [&[f32]; MAX_CHANNELS] =
@@ -155,6 +143,24 @@ impl Pump {
             &ins[..self.engine.channel_count()],
             &mut outs[..self.engine.mix_count()],
         );
+
+        for output in &mut self.outputs {
+            let block = &self.out_blocks[output.mix];
+            let fit = output.producer.slots().min(block.len());
+            let fit = fit - fit % FRAME_CHANNELS;
+            if let Ok(mut chunk) = output.producer.write_chunk(fit) {
+                let (a, b) = chunk.as_mut_slices();
+                let split = a.len();
+                a.copy_from_slice(&block[..split]);
+                b.copy_from_slice(&block[split..fit]);
+                chunk.commit_all();
+            }
+            if fit < block.len() {
+                self.stats
+                    .output_overflow
+                    .fetch_add((block.len() - fit) as u64, Ordering::Relaxed);
+            }
+        }
         self.stats.blocks.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -163,53 +169,112 @@ impl Pump {
 mod tests {
     use super::*;
     use mixey_core::EngineConfig;
+    use rtrb::RingBuffer;
 
-    fn pump_with_game_input() -> (Pump, rtrb::Producer<f32>) {
-        let (engine, _control) = Engine::new(EngineConfig::sonar_layout(48_000)).unwrap();
-        let (producer, consumer) = rtrb::RingBuffer::new(48_000 * FRAME_CHANNELS);
-        let inputs = vec![Some(consumer), None, None, None, None];
-        let pump = Pump::new(engine, inputs, EngineConfig::PERSONAL_MIX).unwrap();
-        (pump, producer)
+    const SR: u32 = 48_000;
+
+    fn engine() -> Engine {
+        Engine::new(EngineConfig::sonar_layout(SR)).unwrap().0
     }
 
-    #[test]
-    fn passes_audio_through_in_odd_sized_buffers() {
-        let (mut pump, mut producer) = pump_with_game_input();
-        // Six blocks: the reads below run past the fifth, so the sixth keeps them fed.
-        let input: Vec<f32> = (0..5760).map(|i| (i % 960) as f32 / 1000.0).collect();
-        producer.push_entire_slice(&input).unwrap();
+    fn input(channel: usize) -> (PumpInput, Producer<f32>) {
+        let (producer, consumer) = RingBuffer::new(SR as usize * FRAME_CHANNELS);
+        (
+            PumpInput {
+                channel,
+                reader: DriftReader::new(consumer, 480, SR),
+            },
+            producer,
+        )
+    }
+
+    /// Pulls `seconds` of the master mix in odd-sized buffers while feeding the inputs a
+    /// constant level at the same pace.
+    fn run(pump: &mut Pump, feeds: &mut [(&mut Producer<f32>, f32)], seconds: usize) -> Vec<f32> {
         let mut out = Vec::new();
         let mut buf = vec![0.0; 446];
-        while out.len() < 4800 {
+        let total = SR as usize * FRAME_CHANNELS * seconds;
+        let mut fed = 0;
+        while out.len() < total {
+            while fed <= out.len() + 960 {
+                for (producer, level) in feeds.iter_mut() {
+                    producer.push_entire_slice(&[*level; 960]).unwrap();
+                }
+                fed += 960;
+            }
             pump.fill(&mut buf);
             out.extend_from_slice(&buf);
         }
-        assert_eq!(&out[..4800], &input[..4800]);
-        assert_eq!(pump.stats().underruns(), 0);
+        out
     }
 
     #[test]
-    fn starved_input_plays_silence_and_counts() {
-        let (mut pump, _producer) = pump_with_game_input();
-        let mut buf = vec![1.0; 960];
+    fn mixes_several_inputs_after_priming() {
+        let (game, mut game_tx) = input(0);
+        let (chat, mut chat_tx) = input(1);
+        let mut pump = Pump::new(
+            engine(),
+            vec![game, chat],
+            EngineConfig::PERSONAL_MIX,
+            vec![],
+        )
+        .unwrap();
+        let out = run(
+            &mut pump,
+            &mut [(&mut game_tx, 0.1), (&mut chat_tx, 0.2)],
+            2,
+        );
+        let tail = &out[out.len() - 9_600..];
+        assert!(tail.iter().all(|&s| (s - 0.3).abs() < 1e-3), "{}", tail[0]);
+    }
+
+    #[test]
+    fn secondary_outputs_receive_their_mix() {
+        let (mic, mut mic_tx) = input(4);
+        let (mic_out_tx, mut mic_out_rx) = RingBuffer::new(SR as usize * FRAME_CHANNELS);
+        let mut pump = Pump::new(
+            engine(),
+            vec![mic],
+            EngineConfig::PERSONAL_MIX,
+            vec![PumpOutput {
+                mix: EngineConfig::MIC_MIX,
+                producer: mic_out_tx,
+            }],
+        )
+        .unwrap();
+        let personal = run(&mut pump, &mut [(&mut mic_tx, 0.4)], 1);
+        // No sidetone: the personal mix stays silent, the mic mix carries the mic.
+        assert!(personal.iter().all(|&s| s == 0.0));
+        let mut got = vec![0.0; mic_out_rx.slots()];
+        mic_out_rx.pop_entire_slice(&mut got).unwrap();
+        assert!((got[got.len() - 1] - 0.4).abs() < 1e-3);
+    }
+
+    #[test]
+    fn full_secondary_output_counts_overflow() {
+        let (out_tx, _out_rx) = RingBuffer::new(100);
+        let mut pump = Pump::new(
+            engine(),
+            vec![],
+            EngineConfig::PERSONAL_MIX,
+            vec![PumpOutput {
+                mix: EngineConfig::STREAM_MIX,
+                producer: out_tx,
+            }],
+        )
+        .unwrap();
+        let mut buf = vec![0.0; 960 * 3];
         pump.fill(&mut buf);
-        assert!(buf.iter().all(|&s| s == 0.0));
-        assert_eq!(pump.stats().underruns(), 1);
+        assert!(pump.stats().output_overflow() > 0);
     }
 
     #[test]
-    fn input_far_ahead_is_trimmed() {
-        let (mut pump, mut producer) = pump_with_game_input();
-        producer.push_entire_slice(&vec![0.25; 960 * 10]).unwrap();
-        let mut buf = vec![0.0; 960];
-        pump.fill(&mut buf);
-        assert_eq!(pump.stats().dropped_samples(), 960 * 8);
-        assert!(buf.iter().all(|&s| s == 0.25));
-    }
-
-    #[test]
-    fn rejects_mismatched_inputs() {
-        let (engine, _) = Engine::new(EngineConfig::sonar_layout(48_000)).unwrap();
-        assert!(Pump::new(engine, vec![None], 0).is_err());
+    fn rejects_bad_wiring() {
+        let (a, _) = input(0);
+        let (b, _) = input(0);
+        assert!(Pump::new(engine(), vec![a, b], 0, vec![]).is_err());
+        let (c, _) = input(9);
+        assert!(Pump::new(engine(), vec![c], 0, vec![]).is_err());
+        assert!(Pump::new(engine(), vec![], 7, vec![]).is_err());
     }
 }

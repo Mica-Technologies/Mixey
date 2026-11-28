@@ -267,6 +267,8 @@ dependencies = [
  "mixey-host",
  "mixey-host-win",
  "mixey-presets",
+ "serde",
+ "toml",
 ]
 
 [[package]]

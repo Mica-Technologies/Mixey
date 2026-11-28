@@ -1,0 +1,31 @@
+# Example Mixey session. Copy it to `sessions/my-session.toml` (ignored by git), change the
+# device names to yours (`mixey devices` lists them), then run:
+#
+#   mixey run --config sessions/my-session.toml
+#
+# This example uses VB-Cable plus the VB-Cable A+B pack (three cables):
+#   - your game plays to "CABLE Input"     -> Mixey's Game channel
+#   - Discord's output goes to "CABLE-A Input" -> Mixey's Chat channel
+#   - Discord's input device is "CABLE-B Output", which carries Mixey's processed mic
+# Set each app's output device in Windows: Settings > System > Sound > Volume mixer.
+
+preset = "../presets/clean-mic.toml"
+
+# Game/chat balance in the personal mix: -1 = only game, 0 = both full, 1 = only chat.
+balance = 0.0
+
+[inputs]
+# A playback device is recorded by loopback: Mixey hears whatever apps play to it.
+game = "CABLE Input"
+chat = "CABLE-A Input"
+mic = "default"
+
+[outputs]
+# What you hear.
+personal = "Headphones"
+# Your processed mic, for Discord to pick up from the other side of the cable.
+mic = "CABLE-B Input"
+
+[volume]
+game = 0.8
+chat = 1.0

@@ -30,5 +30,9 @@ desktop.ini
 # Local-only Claude Code state
 .claude/settings.local.json
 
+# Personal session files name real devices; only the example is shared
+/sessions/*
+!/sessions/example.toml
+
 # Agent working plans: never committed
 /docs/agent-plans/

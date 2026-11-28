@@ -31,6 +31,7 @@ cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D w
 cargo run --release -p mixey-daemon -- devices
 cargo run --release -p mixey-daemon -- check presets/clean-mic.toml
 cargo run --release -p mixey-daemon -- route --channel mic --from default --to "CABLE Input" --preset presets/clean-mic.toml
+cargo run --release -p mixey-daemon -- run --config sessions/my-session.toml --muted --seconds 15
 ```
 
 ## Architecture
@@ -44,12 +45,24 @@ cargo run --release -p mixey-daemon -- route --channel mic --from default --to "
 - `mixey-denoise`: `Rnnoise` (nnnoiseless), constant 480-frame delay through an internal FIFO.
 - `mixey-presets`: TOML `Preset` (per-channel `ChannelPreset`) and `parse_apo` for Equalizer
   APO / AutoEQ text.
-- `mixey-host`: `AudioHost`/`Stream` traits, `CableKind::detect`, and `Pump`, which pulls fixed
-  engine blocks from capture ring buffers (`rtrb`) for any render buffer size.
+- `mixey-host`: `AudioHost`/`Stream` traits, `CableKind::detect`, `DriftReader` and `Pump`.
+  - `DriftReader` reads a ring buffer through a 64-tap Kaiser-windowed sinc (1024 phases) at a
+    ratio steered by a slow PI loop on the mean buffer fill; it primes before playing and trims
+    a start-up backlog. Do not swap in a short polynomial interpolator: its phase-dependent
+    treble loss becomes an audible tremolo under drift (there is a test for this).
+  - `Pump` runs on the master output's thread: inputs → `DriftReader` → engine; the master mix
+    is returned, other mixes are pushed to ring buffers read by `DriftReader`s on their own
+    devices' threads.
 - `mixey-host-win`: WASAPI event-driven shared mode with `AUTOCONVERTPCM`; each stream owns a
-  thread that opens its COM objects.
-- `mixey-daemon`: the `mixey` CLI (`devices`, `route`, `check`); `chain.rs` builds effect chains
-  in the fixed order denoise → gate → EQ → compressor → limiter.
+  thread that opens its COM objects. Capturing a render endpoint is loopback; capture timeouts
+  are non-fatal because idle loopback endpoints deliver nothing.
+- `mixey-daemon`: the `mixey` CLI (`devices`, `run`, `route`, `check`).
+  - `session.rs`: session TOML and `plan()`, which resolves devices and rejects feedback loops
+    and shared outputs. Pure, unit-tested against fake device lists.
+  - `runner.rs`: opens the streams, builds the engine, prints status, and applies live stdin
+    commands (`apply_command`). `route` is just a one-channel session.
+  - `chain.rs`: builds effect chains in the fixed order denoise → gate → EQ → compressor →
+    limiter.
 
 ## Conventions & gotchas
 
@@ -61,6 +74,10 @@ cargo run --release -p mixey-daemon -- route --channel mic --from default --to "
   vanishes. Reuse it rather than writing new smoothing.
 - RNNoise barely touches broadband white noise (it scores it as speech); test denoise with
   brown/fan-like noise.
-- **Smoke-testing on a dev PC:** a person may be wearing the headset. Use `--volume 0` and short
-  `--seconds` for route tests, and never change Windows default devices.
+- **Smoke-testing on a dev PC:** a person may be wearing the headset. Use `--muted` (mixes
+  muted, channel meters still live) and short `--seconds`; never change Windows default
+  devices. `--volume 0` hides the signal, because channel meters are post-fader. Keep personal
+  session files in `sessions/` (gitignored) or outside the repo: they name real devices.
+- The live command reader treats stdin EOF as "no more commands", not "quit", so runs from a
+  non-interactive shell keep going until `--seconds`.
 - Agent working plans live in `docs/agent-plans/` (gitignored, never committed).
