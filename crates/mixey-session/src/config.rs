@@ -37,7 +37,9 @@ pub enum Latency {
     /// system.
     #[default]
     Normal,
-    /// 10 ms device buffers and 15 ms drift buffers: about 35 ms in all.
+    /// Render queues of 1.5 device periods (15 ms on most devices) and 15 ms drift buffers on
+    /// hardware devices: about 40 ms in all. Virtual cables keep 20 ms drift buffers, because
+    /// they deliver audio on an irregular software clock.
     Low,
 }
 
@@ -54,12 +56,13 @@ impl Latency {
         }
     }
 
-    /// Steady-state fill of each drift buffer. It must cover a device period of jitter on each
-    /// side; at 10 ms it underruns when device and engine periods slide past each other.
-    pub fn drift_ms(self) -> u32 {
+    /// Steady-state fill of the drift buffer for a device. It must cover a device period of
+    /// jitter on each side; at 10 ms it underruns when device and engine periods slide past each
+    /// other. Virtual cables deliver irregularly and always get 20 ms.
+    pub fn drift_ms(self, virtual_cable: bool) -> u32 {
         match self {
-            Latency::Normal => 20,
-            Latency::Low => 15,
+            Latency::Low if !virtual_cable => 15,
+            _ => 20,
         }
     }
 }
@@ -90,7 +93,7 @@ pub struct SessionConfig {
     #[serde(default)]
     pub muted: bool,
     /// Buffering: `normal` (the default, about 50 ms from input to output) or `low` (about
-    /// 35 ms; needs a system that keeps up, or audio crackles).
+    /// 40 ms from a hardware mic; needs a system that keeps up, or audio crackles).
     #[serde(default, skip_serializing_if = "Latency::is_normal")]
     pub latency: Latency,
     /// Mix name -> channel name -> level of that channel in that mix (the routing matrix).
@@ -380,7 +383,8 @@ mod tests {
         assert_eq!(low.latency, Latency::Low);
         let back: SessionConfig = toml::from_str(&toml::to_string(&low).unwrap()).unwrap();
         assert_eq!(back.latency, Latency::Low);
-        assert!(Latency::Low.drift_ms() > Latency::Low.buffer_ms());
+        assert!(Latency::Low.drift_ms(false) > Latency::Low.buffer_ms());
+        assert_eq!(Latency::Low.drift_ms(true), Latency::Normal.drift_ms(false));
     }
 
     #[test]

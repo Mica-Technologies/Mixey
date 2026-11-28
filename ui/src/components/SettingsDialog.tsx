@@ -103,7 +103,7 @@ export default function SettingsDialog({ open, onClose }: { open: boolean; onClo
               disabled={switching}
               onChange={changeLatency}
               title="Low latency"
-              help="Cuts Mixey's delay to about 35 ms instead of 50 ms, which helps when you hear yourself or talk while gaming. If you hear crackles, turn it off. Audio restarts briefly when you change it."
+              help="Cuts the delay from your mic to your headset from about 50 ms to about 40 ms, which helps when you hear yourself. Virtual cables keep their safer buffers. If you hear crackles, turn it off. Audio restarts briefly when you change it."
             />
             <Divider />
             <Typography variant="overline" color="text.secondary">

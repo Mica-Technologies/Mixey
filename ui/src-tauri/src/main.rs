@@ -222,6 +222,7 @@ fn set_low_latency(
     low: bool,
 ) -> CommandResult<Option<SessionSummary>> {
     let latency = if low { Latency::Low } else { Latency::Normal };
+    let previous = state.config.lock().map_err(text)?.latency;
     remember(&app, &state, |c| c.latency = latency)?;
     let config = state.config.lock().map_err(text)?.clone();
     let mut slot = state.session.lock().map_err(text)?;
@@ -230,10 +231,29 @@ fn set_low_latency(
     }
     *slot = None;
     let host = platform_host()?;
-    let session = RunningSession::start(host.as_ref(), &config).map_err(|e| format!("{e:#}"))?;
-    let summary = session.summary().clone();
-    *slot = Some(session);
-    Ok(Some(summary))
+    match RunningSession::start(host.as_ref(), &config) {
+        Ok(session) => {
+            let summary = session.summary().clone();
+            *slot = Some(session);
+            Ok(Some(summary))
+        }
+        Err(e) => {
+            // Never leave the audio off because of a settings switch: go back to what worked.
+            let failure = format!("Could not switch latency: {e:#}");
+            let mut old = config;
+            old.latency = previous;
+            match RunningSession::start(host.as_ref(), &old) {
+                Ok(session) => *slot = Some(session),
+                Err(e) => {
+                    *state.recovering.lock().map_err(text)? =
+                        Some(format!("{failure}; restarting also failed: {e:#}"));
+                }
+            }
+            drop(slot);
+            remember(&app, &state, |c| c.latency = previous)?;
+            Err(failure)
+        }
+    }
 }
 
 #[tauri::command(async)]

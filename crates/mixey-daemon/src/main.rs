@@ -40,6 +40,9 @@ enum Command {
         /// Start with every mix muted (meters still show the inputs).
         #[arg(long)]
         muted: bool,
+        /// Use smaller buffers (overrides the session's `latency`).
+        #[arg(long)]
+        low_latency: bool,
         /// Stop after this many seconds (runs until Ctrl+C or `quit` when omitted).
         #[arg(long)]
         seconds: Option<u64>,
@@ -159,10 +162,14 @@ fn main() -> Result<()> {
         Command::Run {
             config,
             muted,
+            low_latency,
             seconds,
         } => {
             let mut session = SessionConfig::load(&config)?;
             session.muted |= muted;
+            if low_latency {
+                session.latency = mixey_session::Latency::Low;
+            }
             run(platform_host()?.as_ref(), &session, seconds)
         }
         Command::Route(args) => run(platform_host()?.as_ref(), &args.to_session(), args.seconds),
@@ -204,11 +211,14 @@ fn run(host: &dyn AudioHost, config: &SessionConfig, seconds: Option<u64>) -> Re
     println!("Outputs:");
     for output in &summary.outputs {
         if output.master {
-            println!("  {:<8} -> {} (clock master)", output.mix, output.device);
+            println!(
+                "  {:<8} -> {} (clock master, {:.1} ms device buffer)",
+                output.mix, output.device, output.buffer_ms
+            );
         } else {
             println!(
-                "  {:<8} -> {} (+{:.0} ms)",
-                output.mix, output.device, output.extra_latency_ms
+                "  {:<8} -> {} (+{:.0} ms, {:.1} ms device buffer)",
+                output.mix, output.device, output.extra_latency_ms, output.buffer_ms
             );
         }
     }

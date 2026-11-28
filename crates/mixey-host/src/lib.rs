@@ -56,6 +56,12 @@ impl HostError {
 pub trait Stream: Send {
     /// The error that ended the stream, if it has stopped by itself.
     fn error(&self) -> Option<HostError>;
+
+    /// The device buffer the OS actually granted, in milliseconds, if the host knows it. It can
+    /// be larger than `StreamConfig::buffer_ms` asked for.
+    fn buffer_ms(&self) -> Option<f32> {
+        None
+    }
 }
 
 /// An application that is playing (or has played) audio, for routing it to a Mixey channel.

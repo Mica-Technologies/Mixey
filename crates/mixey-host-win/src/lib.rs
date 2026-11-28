@@ -160,9 +160,11 @@ impl AudioHost for WasapiHost {
     }
 }
 
-type Ready = mpsc::SyncSender<Result<(), HostError>>;
+/// Reports that the device opened, with the granted buffer in milliseconds.
+type Ready = mpsc::SyncSender<Result<f32, HostError>>;
 
 struct WasapiStream {
+    buffer_ms: f32,
     stop: Arc<AtomicBool>,
     error: Arc<Mutex<Option<HostError>>>,
     thread: Option<JoinHandle<()>>,
@@ -195,7 +197,8 @@ impl WasapiStream {
                 .map_err(|e| err("spawn audio thread", e))?
         };
         match ready_rx.recv() {
-            Ok(Ok(())) => Ok(Box::new(WasapiStream {
+            Ok(Ok(buffer_ms)) => Ok(Box::new(WasapiStream {
+                buffer_ms,
                 stop,
                 error,
                 thread: Some(thread),
@@ -218,6 +221,10 @@ impl Stream for WasapiStream {
     fn error(&self) -> Option<HostError> {
         self.error.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
+
+    fn buffer_ms(&self) -> Option<f32> {
+        Some(self.buffer_ms)
+    }
 }
 
 impl Drop for WasapiStream {
@@ -227,6 +234,20 @@ impl Drop for WasapiStream {
             let _ = thread.join();
         }
     }
+}
+
+/// How many frames a render stream keeps queued: what was asked for, but at least one and a half
+/// device periods (the engine takes a period at a time, and our thread needs slack to refill),
+/// and never more than the buffer Windows granted.
+fn queued_frames(buffer_frames: usize, period_hns: i64, config: StreamConfig) -> usize {
+    let rate = u64::from(config.sample_rate);
+    let period = (period_hns.max(0) as u64 * rate / 10_000_000) as usize;
+    let requested = (u64::from(config.buffer_ms) * rate / 1000) as usize;
+    requested.max(period + period / 2).min(buffer_frames)
+}
+
+fn frames_to_ms(frames: usize, config: StreamConfig) -> f32 {
+    frames as f32 * 1000.0 / config.sample_rate as f32
 }
 
 fn engine_format(sample_rate: u32) -> WaveFormat {
@@ -289,7 +310,7 @@ fn capture_loop(
     let bytes_per_frame = FRAME_CHANNELS * 4;
     let mut bytes = vec![0u8; frames * bytes_per_frame];
     client.start_stream().map_err(|e| err("start capture", e))?;
-    let _ = ready.send(Ok(()));
+    let _ = ready.send(Ok(frames_to_ms(frames, config)));
 
     while !stop.load(Ordering::Relaxed) {
         // A loopback endpoint delivers nothing while no app plays to it, so a timeout just means
@@ -341,33 +362,36 @@ fn render_loop(
     let frames = client
         .get_buffer_size()
         .map_err(|e| err("buffer size", e))? as usize;
+    let (period_hns, _) = client
+        .get_device_period()
+        .map_err(|e| err("device period", e))?;
+    let keep = queued_frames(frames, period_hns, config);
     let mut samples = vec![0.0f32; frames * FRAME_CHANNELS];
     let mut bytes = vec![0u8; frames * FRAME_CHANNELS * 4];
-    // Prefill the device buffer with silence before starting. Otherwise the first event asks
-    // for the whole buffer at once, the source runs several engine blocks back to back, and
-    // outruns inputs that have only just primed (one underrun at start-up).
-    let space = client
-        .get_available_space_in_frames()
-        .map_err(|e| err("playback space", e))? as usize;
+    // Prefill with silence before starting. Otherwise the first event asks for a whole buffer at
+    // once, the source runs several engine blocks back to back, and outruns inputs that have
+    // only just primed (one underrun at start-up).
     render
-        .write_to_device(&bytes[..space.min(frames) * FRAME_CHANNELS * 4], None)
+        .write_to_device(&bytes[..keep * FRAME_CHANNELS * 4], None)
         .map_err(|e| err("playback prefill", e))?;
     client
         .start_stream()
         .map_err(|e| err("start playback", e))?;
-    let _ = ready.send(Ok(()));
+    let _ = ready.send(Ok(frames_to_ms(keep, config)));
 
     while !stop.load(Ordering::Relaxed) {
         if event.wait_for_event(EVENT_TIMEOUT_MS).is_err() {
             return Err(HostError::new("playback device stopped asking for audio"));
         }
-        let space = client
-            .get_available_space_in_frames()
-            .map_err(|e| err("playback space", e))? as usize;
-        if space == 0 {
+        // Top the queue up to `keep`, not to the whole buffer: what is queued is latency.
+        let padding = client
+            .get_current_padding()
+            .map_err(|e| err("playback padding", e))? as usize;
+        let want = keep.saturating_sub(padding);
+        if want == 0 {
             continue;
         }
-        let n = space.min(frames) * FRAME_CHANNELS;
+        let n = want * FRAME_CHANNELS;
         source(&mut samples[..n]);
         for (dst, s) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(&samples[..n]) {
             dst.copy_from_slice(&s.to_le_bytes());
@@ -382,6 +406,48 @@ fn render_loop(
 
 #[cfg(test)]
 mod tests {
+    use super::queued_frames;
+    use mixey_host::StreamConfig;
+
+    #[test]
+    fn render_queue_covers_a_period_and_a_half() {
+        let config = |buffer_ms| StreamConfig {
+            sample_rate: 48_000,
+            buffer_ms,
+        };
+        // 10 ms period (100 000 hns), 22 ms buffer granted.
+        assert_eq!(queued_frames(1056, 100_000, config(20)), 960);
+        assert_eq!(queued_frames(1056, 100_000, config(10)), 720);
+        // A device with 3 ms periods can go lower.
+        assert_eq!(queued_frames(1056, 30_000, config(10)), 480);
+        // Never more than the buffer.
+        assert_eq!(queued_frames(600, 100_000, config(20)), 600);
+    }
+
+    /// Prints each device's mix format and shared-mode engine periods. Read-only: no stream is
+    /// started. `cargo test -p mixey-host-win -- --ignored --nocapture engine_periods`
+    #[test]
+    #[ignore]
+    fn engine_periods() {
+        super::init_com();
+        let enumerator = wasapi::DeviceEnumerator::new().unwrap();
+        for direction in [wasapi::Direction::Capture, wasapi::Direction::Render] {
+            for device in &enumerator.get_device_collection(direction).unwrap() {
+                let device = device.unwrap();
+                let name = device.get_friendlyname().unwrap_or_default();
+                let client = device.get_iaudioclient().unwrap();
+                let format = client.get_mixformat().unwrap();
+                let periods = client.get_shared_mode_engine_period(&format);
+                println!(
+                    "{direction:?} {name}: {} Hz, {} ch, {:?}; periods {periods:?}",
+                    format.get_samplespersec(),
+                    format.get_nchannels(),
+                    format.get_subformat(),
+                );
+            }
+        }
+    }
+
     #[test]
     fn pro_audio_priority_can_be_joined_and_left() {
         // Harmless outside audio: it only changes this test thread's scheduling class.

@@ -83,6 +83,8 @@ pub struct OutputSummary {
     pub device_id: String,
     /// The output whose clock drives the engine.
     pub master: bool,
+    /// The device buffer the OS granted, in milliseconds.
+    pub buffer_ms: f32,
     /// Extra time on top of the input latency (secondary outputs only).
     pub extra_latency_ms: f32,
 }
@@ -223,15 +225,22 @@ impl RunningSession {
             sample_rate: SAMPLE_RATE,
             buffer_ms: config.latency.buffer_ms(),
         };
-        let target_frames = (SAMPLE_RATE * config.latency.drift_ms() / 1000) as usize;
+        let target_frames = |device: &DeviceInfo| {
+            (SAMPLE_RATE * config.latency.drift_ms(device.cable.is_some()) / 1000) as usize
+        };
+        let input_targets: Vec<usize> = plan
+            .inputs
+            .iter()
+            .map(|i| target_frames(&i.device))
+            .collect();
 
         // Inputs: device -> ring buffer -> drift reader inside the pump.
         let mut streams: Vec<(String, Box<dyn Stream>)> = Vec::new();
         let mut input_stats = Vec::new();
         let mut pump_inputs = Vec::new();
-        for input in &plan.inputs {
+        for (input, &target) in plan.inputs.iter().zip(&input_targets) {
             let (tx, rx) = RingBuffer::new(SAMPLE_RATE as usize * FRAME_CHANNELS);
-            let reader = DriftReader::new(rx, target_frames, SAMPLE_RATE);
+            let reader = DriftReader::new(rx, target, SAMPLE_RATE);
             input_stats.push((input.channel, reader.stats()));
             pump_inputs.push(PumpInput {
                 channel: input.channel,
@@ -244,11 +253,14 @@ impl RunningSession {
         }
 
         // Secondary outputs: pump -> ring buffer -> drift reader on the device's own thread.
+        let requested_ms = config.latency.buffer_ms() as f32;
         let mut output_stats = Vec::new();
         let mut pump_outputs = Vec::new();
+        let mut secondary_buffers = Vec::new();
         for output in &plan.secondary {
             let (tx, rx) = RingBuffer::new(SAMPLE_RATE as usize * FRAME_CHANNELS);
-            let mut reader = DriftReader::new(rx, target_frames, SAMPLE_RATE);
+            let target = target_frames(&output.device);
+            let mut reader = DriftReader::new(rx, target, SAMPLE_RATE);
             output_stats.push((output.mix, reader.stats()));
             pump_outputs.push(PumpOutput {
                 mix: output.mix,
@@ -261,6 +273,10 @@ impl RunningSession {
                     Box::new(move |buf| reader.read(buf)),
                 )
                 .with_context(|| format!("opening {}", output.device.name))?;
+            secondary_buffers.push((
+                frames_ms(target + DriftReader::FILTER_DELAY_FRAMES),
+                stream.buffer_ms().unwrap_or(requested_ms),
+            ));
             streams.push((output.device.name.clone(), stream));
         }
 
@@ -273,25 +289,27 @@ impl RunningSession {
                 Box::new(move |buf| pump.fill(buf)),
             )
             .with_context(|| format!("opening {}", plan.master.device.name))?;
+        // The OS may grant a larger buffer than asked for; estimate with what it granted.
+        let device_ms = master.buffer_ms().unwrap_or(requested_ms);
         streams.push((plan.master.device.name.clone(), master));
 
         // What is wired where, and roughly how long each path takes.
-        let device_ms = config.latency.buffer_ms() as f32;
-        let base_ms = frames_ms(target_frames + DriftReader::FILTER_DELAY_FRAMES)
-            + frames_ms(EngineConfig::sonar_layout(SAMPLE_RATE).max_block_frames)
-            + device_ms;
-        let secondary_ms = frames_ms(target_frames + DriftReader::FILTER_DELAY_FRAMES) + device_ms;
+        let base_ms =
+            frames_ms(EngineConfig::sonar_layout(SAMPLE_RATE).max_block_frames) + device_ms;
         let inputs = plan
             .inputs
             .iter()
             .zip(effect_lists)
-            .map(|(input, (effects, effect_ms))| InputSummary {
+            .zip(input_targets)
+            .map(|((input, (effects, effect_ms)), target)| InputSummary {
                 channel: CHANNELS[input.channel].to_owned(),
                 device: input.device.name.clone(),
                 device_id: input.device.id.clone(),
                 loopback: input.loopback,
                 effects,
-                latency_ms: base_ms + effect_ms,
+                latency_ms: frames_ms(target + DriftReader::FILTER_DELAY_FRAMES)
+                    + base_ms
+                    + effect_ms,
             })
             .collect();
         let mut outputs = vec![OutputSummary {
@@ -299,15 +317,19 @@ impl RunningSession {
             device: plan.master.device.name.clone(),
             device_id: plan.master.device.id.clone(),
             master: true,
+            buffer_ms: device_ms,
             extra_latency_ms: 0.0,
         }];
-        outputs.extend(plan.secondary.iter().map(|o| OutputSummary {
-            mix: MIXES[o.mix].to_owned(),
-            device: o.device.name.clone(),
-            device_id: o.device.id.clone(),
-            master: false,
-            extra_latency_ms: secondary_ms,
-        }));
+        outputs.extend(plan.secondary.iter().zip(secondary_buffers).map(
+            |(o, (drift_ms, buffer_ms))| OutputSummary {
+                mix: MIXES[o.mix].to_owned(),
+                device: o.device.name.clone(),
+                device_id: o.device.id.clone(),
+                master: false,
+                buffer_ms,
+                extra_latency_ms: drift_ms + buffer_ms,
+            },
+        ));
 
         Ok(Self {
             streams,

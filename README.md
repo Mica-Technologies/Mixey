@@ -442,9 +442,12 @@ clang`, plus the desktop app's WebKitGTK packages (see the CI workflow).
   is flat across the audible range.
 - Input to the headset takes roughly 50 ms (buffer, engine block, device buffer); `mixey run`
   prints the estimate for each path. Extra outputs such as the virtual mic add about 40 ms.
-- **Low latency** (Settings, or `latency = "low"` in a session file) asks devices for 10 ms
-  buffers and keeps 15 ms drift buffers: about 35 ms from input to headset. It needs a system that
-  keeps up; if you hear crackles, switch back.
+- **Low latency** (Settings, or `latency = "low"` in a session file) keeps only one and a half
+  device periods queued for playback (15 ms instead of 20 ms on most devices) and a 15 ms drift
+  buffer on hardware inputs: measured about 41 ms from a USB headset mic to the headset instead of
+  51 ms. Virtual cables keep 20 ms drift buffers, because they deliver audio on an irregular
+  software clock and underran at 15 ms. Windows shared mode works in 10 ms periods on most
+  devices, which sets the floor. If you hear crackles, switch back.
 - RNNoise adds a constant 10 ms on any channel that uses it. The gate, EQ, compressor and limiter
   add no delay.
 - Noise suppression, per channel, measured on one core of a desktop CPU: RNNoise (**Light**)
