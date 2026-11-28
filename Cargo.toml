@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/mixey-core",
+    "crates/mixey-dsp",
+    "crates/mixey-denoise",
+    "crates/mixey-presets",
+    "crates/mixey-host",
+    "crates/mixey-host-win",
+    "crates/mixey-host-pw",
+    "crates/mixey-daemon",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+rust-version = "1.85"
+
+[workspace.dependencies]
+mixey-core = { path = "crates/mixey-core" }
+mixey-denoise = { path = "crates/mixey-denoise" }
+mixey-host = { path = "crates/mixey-host" }
+mixey-host-win = { path = "crates/mixey-host-win" }
+
+[profile.release]
+debug = 1

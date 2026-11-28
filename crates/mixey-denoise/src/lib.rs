@@ -1,0 +1,185 @@
+//! Noise suppression for the mic and for incoming chat.
+//!
+//! [`Rnnoise`] wraps `nnnoiseless`, a pure-Rust port of RNNoise: cheap on the CPU and good on
+//! steady noise (fans, hum, hiss). A DeepFilterNet backend, better on keyboards and background
+//! voices, is planned behind the same [`mixey_core::Processor`] interface.
+
+use mixey_core::{FRAME_CHANNELS, Processor};
+use nnnoiseless::DenoiseState;
+
+/// Sample rate RNNoise is trained for. The engine must run at this rate when it is used.
+pub const RNNOISE_SAMPLE_RATE: u32 = 48_000;
+
+/// RNNoise works on blocks of this many frames (10 ms at 48 kHz).
+pub const RNNOISE_FRAME: usize = DenoiseState::FRAME_SIZE;
+
+/// RNNoise expects samples on the 16-bit integer scale.
+const SCALE: f32 = 32_768.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelMode {
+    /// Downmix to mono, denoise once, write the result to both sides. Right for a microphone.
+    Mono,
+    /// Denoise left and right separately (twice the CPU). Right for stereo chat audio.
+    Stereo,
+}
+
+/// RNNoise as a channel effect. Adds exactly [`RNNOISE_FRAME`] frames of delay, whatever block
+/// size the engine uses.
+pub struct Rnnoise {
+    mode: ChannelMode,
+    states: Vec<Box<DenoiseState<'static>>>,
+    input: Vec<[f32; RNNOISE_FRAME]>,
+    output: Vec<[f32; RNNOISE_FRAME]>,
+    position: usize,
+    voice_probability: f32,
+}
+
+impl Rnnoise {
+    pub fn new(mode: ChannelMode) -> Self {
+        let sides = match mode {
+            ChannelMode::Mono => 1,
+            ChannelMode::Stereo => 2,
+        };
+        Self {
+            mode,
+            states: (0..sides).map(|_| DenoiseState::new()).collect(),
+            input: vec![[0.0; RNNOISE_FRAME]; sides],
+            output: vec![[0.0; RNNOISE_FRAME]; sides],
+            position: 0,
+            voice_probability: 0.0,
+        }
+    }
+
+    /// RNNoise's estimate (0..1) that the last 10 ms held speech. Useful for a voice gate.
+    pub fn voice_probability(&self) -> f32 {
+        self.voice_probability
+    }
+}
+
+impl Processor for Rnnoise {
+    fn process(&mut self, block: &mut [f32]) {
+        for frame in block.chunks_exact_mut(FRAME_CHANNELS) {
+            let i = self.position;
+            match self.mode {
+                ChannelMode::Mono => {
+                    self.input[0][i] = (frame[0] + frame[1]) * 0.5 * SCALE;
+                    let v = self.output[0][i] / SCALE;
+                    frame[0] = v;
+                    frame[1] = v;
+                }
+                ChannelMode::Stereo => {
+                    self.input[0][i] = frame[0] * SCALE;
+                    self.input[1][i] = frame[1] * SCALE;
+                    frame[0] = self.output[0][i] / SCALE;
+                    frame[1] = self.output[1][i] / SCALE;
+                }
+            }
+            self.position += 1;
+            if self.position == RNNOISE_FRAME {
+                self.position = 0;
+                let mut vad = 0.0_f32;
+                for ((state, input), output) in self
+                    .states
+                    .iter_mut()
+                    .zip(&self.input)
+                    .zip(&mut self.output)
+                {
+                    vad = vad.max(state.process_frame(output, input));
+                }
+                self.voice_probability = vad;
+            }
+        }
+    }
+
+    fn latency_frames(&self) -> usize {
+        RNNOISE_FRAME
+    }
+
+    fn reset(&mut self) {
+        for state in &mut self.states {
+            *state = DenoiseState::new();
+        }
+        self.input.iter_mut().for_each(|b| b.fill(0.0));
+        self.output.iter_mut().for_each(|b| b.fill(0.0));
+        self.position = 0;
+        self.voice_probability = 0.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Deterministic brown (low-frequency, fan-like) noise, uncorrelated between left and right.
+    ///
+    /// Not white noise: RNNoise scores synthetic white noise as speech (VAD 0.7-0.9) and removes
+    /// only about 1 dB of it, while fan-like noise drops by 40-60 dB.
+    fn noise(frames: usize, amp: f32) -> Vec<f32> {
+        let mut x: u32 = 0x1234_5678;
+        let mut state = [0.0f32; FRAME_CHANNELS];
+        let mut out = Vec::with_capacity(frames * FRAME_CHANNELS);
+        for _ in 0..frames {
+            for s in &mut state {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                let white = (x as f32 / u32::MAX as f32 * 2.0 - 1.0) * amp;
+                *s = (*s + white * 0.1) * 0.995;
+                out.push(*s);
+            }
+        }
+        out
+    }
+
+    fn rms(buf: &[f32]) -> f32 {
+        (buf.iter().map(|s| s * s).sum::<f32>() / buf.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn output_is_delayed_by_one_rnnoise_frame() {
+        let mut dn = Rnnoise::new(ChannelMode::Mono);
+        let mut block = vec![0.5; RNNOISE_FRAME * FRAME_CHANNELS];
+        dn.process(&mut block);
+        // The first frame out is the zero-filled delay line.
+        assert!(block.iter().all(|&s| s == 0.0));
+        assert_eq!(dn.latency_frames(), RNNOISE_FRAME);
+    }
+
+    /// RMS of what the denoiser actually sees: the mono downmix in Mono mode.
+    fn fed_rms(signal: &[f32], mode: ChannelMode) -> f32 {
+        match mode {
+            ChannelMode::Stereo => rms(signal),
+            ChannelMode::Mono => {
+                let mono: Vec<f32> = signal
+                    .chunks_exact(FRAME_CHANNELS)
+                    .map(|f| (f[0] + f[1]) * 0.5)
+                    .collect();
+                rms(&mono)
+            }
+        }
+    }
+
+    #[test]
+    fn suppresses_a_steady_noise_floor() {
+        const AMP: f32 = 0.05;
+        for mode in [ChannelMode::Mono, ChannelMode::Stereo] {
+            let mut dn = Rnnoise::new(mode);
+            let original = noise(48_000 * 2, AMP);
+            let mut signal = original.clone();
+            // Odd block size: the internal FIFO must cope with blocks that do not line up.
+            for block in signal.chunks_mut(333 * FRAME_CHANNELS) {
+                dn.process(block);
+            }
+            let half = 48_000 * FRAME_CHANNELS;
+            let before = fed_rms(&original[half..], mode);
+            let after = rms(&signal[half..]);
+            let reduction_db = 20.0 * (after / before).log10();
+            println!("{mode:?}: {reduction_db:.1} dB");
+            assert!(
+                reduction_db < -20.0,
+                "{mode:?}: noise only fell by {reduction_db:.1} dB"
+            );
+        }
+    }
+}

@@ -1,0 +1,9 @@
+[package]
+name = "mixey-presets"
+description = "Mixey presets (TOML) and Equalizer APO / AutoEQ import"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]

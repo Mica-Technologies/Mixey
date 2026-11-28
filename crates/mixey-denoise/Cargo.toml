@@ -1,0 +1,11 @@
+[package]
+name = "mixey-denoise"
+description = "Mixey noise suppression (RNNoise; DeepFilterNet planned) for the mic and incoming chat"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+mixey-core.workspace = true
+nnnoiseless = { version = "0.5.2", default-features = false }

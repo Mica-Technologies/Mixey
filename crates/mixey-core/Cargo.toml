@@ -1,0 +1,9 @@
+[package]
+name = "mixey-core"
+description = "Mixey audio engine: channels, routing matrix, balance, meters"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
