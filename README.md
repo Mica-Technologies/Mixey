@@ -9,7 +9,8 @@ asks you to sign in.
 
 > **Status: early development.** The audio engine, noise suppression, EQ, gate, compressor,
 > voice changer, multi-device sessions, a first version of the desktop app and a command-line
-> tool work on Windows. There is no installer yet. See the [Roadmap](#roadmap).
+> tool work on Windows; Linux support is written and awaits testing. Installers are not published
+> yet (build one with `cargo tauri build`). See the [Roadmap](#roadmap).
 
 ---
 
@@ -65,7 +66,7 @@ Mixey aims to give you the same everyday tools:
 | Streamer mode | A separate mix for your stream, independent of what you hear | Done (Personal/Stream switch in the app) |
 | Desktop app | Mixer window: channel strips, meters, mix slider, voice picker, EQ editor, mic gate/compressor, device setup; remembers everything; keeps running in the tray | Done (no installer yet) |
 | Voice changer | Deeper or higher voice that still sounds human, chipmunk, monster, robot, radio, echo; switch live | Done (command line) |
-| Better noise suppression | DeepFilterNet, for keyboard clicks and voices in the background | Planned |
+| Stronger noise suppression | DeepFilterNet3, for hiss, keyboard clicks and voices in the background; strength adjustable | Done |
 | Linux (PipeWire) | Mixey's own virtual devices with no driver needed | Built; awaiting testing on a real desktop |
 | Spatial audio | Virtual surround for headphones | Planned (later) |
 | Mixey's own Windows driver | Named "Mixey" devices without a third-party cable | Planned (separate track) |
@@ -296,7 +297,8 @@ default. Two examples ship in [`presets/`](presets/):
 name = "Clean mic"
 
 [channels.mic]
-denoise = "rnnoise"          # "rnnoise" or "off"
+denoise = "rnnoise"          # "off", "rnnoise" (light) or "deepfilternet" (strong)
+# denoise_strength_db = 30    # deepfilternet only: how far noise is pushed down (100 = no limit)
 limiter_ceiling_db = -1.0    # final peak limiter (optional)
 
 [channels.mic.gate]
@@ -431,27 +433,30 @@ clang`, plus the desktop app's WebKitGTK packages (see the CI workflow).
   prints the estimate for each path. Extra outputs such as the virtual mic add about 40 ms.
 - RNNoise adds a constant 10 ms on any channel that uses it. The gate, EQ, compressor and limiter
   add no delay.
-- RNNoise is designed to be light on the CPU. Measured figures per channel will be published
-  alongside the DeepFilterNet option.
-- RNNoise is excellent on fans, hum and steady background noise, but weak on broadband hiss and
-  keyboard clicks. A DeepFilterNet option is planned for those.
+- Noise suppression, per channel, measured on one core of a desktop CPU: RNNoise (**Light**)
+  about 0.5%; DeepFilterNet (**Strong**) about 0.7% on typical audio and 1.6% with every stage
+  running. RNNoise adds 10 ms of delay, DeepFilterNet 40 ms.
+- RNNoise is excellent on fans, hum and steady background noise but barely touches broadband hiss;
+  DeepFilterNet removes that too, along with keyboard clicks and background voices.
 
 ## Roadmap
 
 1. **Effects and presets:** done (EQ, gate, compressor, limiter, presets, AutoEQ import).
-2. **Everyday Windows use:** done: several channels and outputs at once, loopback inputs,
+2. **Noise suppression:** done (RNNoise and DeepFilterNet, on any channel, switchable live).
+3. **Everyday Windows use:** done: several channels and outputs at once, loopback inputs,
    clock-drift correction, session files, live commands, per-app routing. Next: lower latency.
-3. **Desktop app:** done (Tauri, Material design: strips, meters, mix slider, voice picker, EQ
-   editor, gate and compressor, device setup, tray, everything remembered, your own presets, start at
-   sign-in, Windows installer). Next: signed installers and automatic updates.
-4. **Voice changer:** done on the command line (pitch and formant shift, robot, radio, echo,
-   live switching). Next: a push-to-talk-style hotkey and controls in the app.
-5. **Streamer mode** in the app: a separate stream mix as its own device for OBS.
-6. **DeepFilterNet** noise suppression.
-7. **Linux** through PipeWire.
+4. **Desktop app:** done (Tauri, Material design: strips, meters, mix slider, voice picker, EQ
+   editor, noise suppression, gate and compressor, device setup, per-app routing, tray,
+   everything remembered, your own presets, start at sign-in, Windows installer build). Next:
+   signed installers and automatic updates.
+5. **Voice changer:** done (pitch and formant shift, robot, radio, echo; switch live in the app or
+   from the command line). Next: a hotkey.
+6. **Streamer mode:** done (Personal / Stream mix switch; the stream mix plays to its own device
+   for OBS).
+7. **Linux** through PipeWire: written, with Mixey's own virtual devices; needs testing on a real
+   desktop.
 8. **Mixey's own Windows driver** (separate track).
 9. **Spatial audio** for headphones.
-
 ## FAQ
 
 **Do I need SteelSeries hardware or software?** No. Mixey works with any audio device and does
@@ -518,6 +523,11 @@ A few rules keep the audio glitch-free:
 ## License
 
 Mixey is free software under the [GNU General Public License v3.0 or later](LICENSE).
+
+Noise suppression uses [nnnoiseless](https://github.com/jneem/nnnoiseless) (RNNoise, BSD-3-Clause)
+and [dfn3_rs](https://github.com/TanixLu/dfn3_rs), an implementation of
+[DeepFilterNet3](https://github.com/Rikorose/DeepFilterNet) whose code and model weights are MIT OR
+Apache-2.0.
 
 It includes [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) and
 [Signalsmith Linear](https://github.com/Signalsmith-Audio/linear), both MIT licensed, in

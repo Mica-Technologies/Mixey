@@ -1,8 +1,16 @@
 //! Noise suppression for the mic and for incoming chat.
 //!
-//! [`Rnnoise`] wraps `nnnoiseless`, a pure-Rust port of RNNoise: cheap on the CPU and good on
-//! steady noise (fans, hum, hiss). A DeepFilterNet backend, better on keyboards and background
-//! voices, is planned behind the same [`mixey_core::Processor`] interface.
+//! - [`Rnnoise`] wraps `nnnoiseless`, a pure-Rust port of RNNoise: very light, good on steady
+//!   noise (fans, hum).
+//! - [`DeepFilter`] runs DeepFilterNet3 through `dfn3_rs`: stronger, also on hiss, keyboards and
+//!   background voices, at more CPU and 40 ms of delay.
+//! - [`NoiseSuppressor`] holds both and switches between off, RNNoise and DeepFilterNet live.
+
+pub mod deepfilter;
+pub mod suppressor;
+
+pub use deepfilter::{DEEP_FILTER_LATENCY, DeepFilter, UNLIMITED_DB};
+pub use suppressor::{DenoiseControl, DenoiseMode, NoiseSuppressor};
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,11 +37,11 @@ pub enum ChannelMode {
 
 /// Switches a running [`Rnnoise`] on and off. Cheap to clone.
 #[derive(Clone, Debug)]
-pub struct DenoiseControl {
+pub struct RnnoiseControl {
     enabled: Arc<AtomicBool>,
 }
 
-impl DenoiseControl {
+impl RnnoiseControl {
     pub fn set_enabled(&self, enabled: bool) {
         self.enabled.store(enabled, Ordering::Relaxed);
     }
@@ -63,13 +71,13 @@ impl Rnnoise {
     }
 
     /// A denoiser that can be switched on and off while it runs.
-    pub fn with_control(mode: ChannelMode, enabled: bool) -> (Self, DenoiseControl) {
+    pub fn with_control(mode: ChannelMode, enabled: bool) -> (Self, RnnoiseControl) {
         let sides = match mode {
             ChannelMode::Mono => 1,
             ChannelMode::Stereo => 2,
         };
         let enabled = Arc::new(AtomicBool::new(enabled));
-        let control = DenoiseControl {
+        let control = RnnoiseControl {
             enabled: Arc::clone(&enabled),
         };
         let denoiser = Self {

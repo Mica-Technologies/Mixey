@@ -892,6 +892,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dfn3_rs"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5ccc5b8ba365194ed3cc4d74bc13946fb964f930808fccd692df99e48c4b1172"
+dependencies = [
+ "realfft",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2278,6 +2287,7 @@ name = "mixey-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "mixey-denoise",
  "mixey-dsp",
  "mixey-host",
  "mixey-host-pw",
@@ -2316,6 +2326,7 @@ dependencies = [
 name = "mixey-denoise"
 version = "0.1.0"
 dependencies = [
+ "dfn3_rs",
  "mixey-core",
  "nnnoiseless",
 ]

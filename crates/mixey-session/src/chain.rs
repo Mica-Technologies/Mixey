@@ -1,12 +1,12 @@
 //! Builds a channel's effect chain from preset settings, keeping a live control for each effect.
 
 use mixey_core::Processor;
-use mixey_denoise::{ChannelMode, DenoiseControl, Rnnoise};
+use mixey_denoise::{ChannelMode, DenoiseControl, DenoiseMode, NoiseSuppressor, UNLIMITED_DB};
 use mixey_dsp::{
     Compressor, CompressorControl, CompressorSettings, EqControl, Gate, GateControl, GateSettings,
     Limiter, ParametricEq,
 };
-use mixey_presets::ChannelPreset;
+use mixey_presets::{ChannelPreset, DenoiseChoice};
 use mixey_voice::{VoiceChanger, VoiceControl, VoiceSettings};
 
 /// A built effect, ready to be pushed into the engine.
@@ -32,8 +32,10 @@ impl ChannelControls {
     /// Names of the effects that currently change the sound, in chain order.
     pub fn active_effects(&self) -> Vec<String> {
         let mut out = Vec::new();
-        if self.denoise.enabled() {
-            out.push("RNNoise".to_owned());
+        match self.denoise.mode() {
+            DenoiseMode::Off => {}
+            DenoiseMode::Rnnoise => out.push("RNNoise".to_owned()),
+            DenoiseMode::DeepFilter => out.push("DeepFilterNet".to_owned()),
         }
         if self.gate.as_ref().is_some_and(|g| g.settings().enabled) {
             out.push("gate".to_owned());
@@ -71,6 +73,15 @@ impl Chain {
     }
 }
 
+/// The engine for a preset's denoise choice.
+pub fn denoise_mode(choice: Option<DenoiseChoice>) -> DenoiseMode {
+    match choice {
+        Some(DenoiseChoice::Rnnoise) => DenoiseMode::Rnnoise,
+        Some(DenoiseChoice::DeepFilterNet) => DenoiseMode::DeepFilter,
+        Some(DenoiseChoice::Off) | None => DenoiseMode::Off,
+    }
+}
+
 /// Effects in their fixed order: denoise, gate, voice, EQ, compressor, limiter.
 ///
 /// `mic` picks the mono denoise mode and always adds a gate, voice changer and compressor
@@ -82,9 +93,13 @@ pub fn build_chain(preset: &ChannelPreset, mic: bool, sample_rate: u32) -> Chain
     } else {
         ChannelMode::Stereo
     };
-    let (rnnoise, denoise) = Rnnoise::with_control(mode, preset.denoise_on());
+    let (suppressor, denoise) = NoiseSuppressor::new(
+        mode,
+        denoise_mode(preset.denoise),
+        preset.denoise_strength_db.unwrap_or(UNLIMITED_DB),
+    );
     stages.push(Stage {
-        processor: Box::new(rnnoise),
+        processor: Box::new(suppressor),
     });
     let gate = match (&preset.gate, mic) {
         (Some(settings), _) => Some(*settings),
@@ -169,9 +184,11 @@ mod tests {
     fn every_channel_can_be_edited_live() {
         let game = build_chain(&ChannelPreset::default(), false, 48_000);
         assert!(game.labels().is_empty(), "nothing active yet");
-        game.controls.denoise.set_enabled(true);
+        game.controls.denoise.set_mode(DenoiseMode::Rnnoise);
         assert_eq!(game.labels(), ["RNNoise"]);
-        game.controls.denoise.set_enabled(false);
+        game.controls.denoise.set_mode(DenoiseMode::DeepFilter);
+        assert_eq!(game.labels(), ["DeepFilterNet"]);
+        game.controls.denoise.set_mode(DenoiseMode::Off);
         assert!(game.controls.gate.is_none() && game.controls.voice.is_none());
         game.controls
             .eq
@@ -194,6 +211,7 @@ mod tests {
     fn preset_effects_are_active_in_fixed_order() {
         let preset = ChannelPreset {
             denoise: Some(mixey_presets::DenoiseChoice::Rnnoise),
+            denoise_strength_db: None,
             gate: Some(GateSettings::default()),
             voice: Some(VoiceSpec {
                 style: Some(VoiceStyle::Deep),
@@ -209,7 +227,7 @@ mod tests {
             ["RNNoise", "gate", "voice", "EQ", "compressor", "limiter"]
         );
         assert_eq!(chain.stages.len(), 6);
-        chain.controls.denoise.set_enabled(false);
+        chain.controls.denoise.set_mode(DenoiseMode::Off);
         assert_eq!(
             chain.labels()[0],
             "gate",

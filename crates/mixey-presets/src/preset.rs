@@ -45,7 +45,11 @@ pub const CHANNEL_NAMES: [&str; 5] = ["game", "chat", "media", "aux", "mic"];
 pub enum DenoiseChoice {
     #[default]
     Off,
+    /// Very light; good on fans and hum (10 ms).
     Rnnoise,
+    /// Stronger; also hiss, keyboards and background voices (40 ms, more CPU).
+    #[serde(rename = "deepfilternet")]
+    DeepFilterNet,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -55,6 +59,9 @@ pub struct ChannelPreset {
     /// left out means "as the preset says" and an explicit `off` turns it off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub denoise: Option<DenoiseChoice>,
+    /// How far DeepFilterNet may push noise down, in dB (100 = no limit, the default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub denoise_strength_db: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate: Option<GateSettings>,
     /// Voice changer: a `style` (deep, higher, chipmunk, monster, robot, radio, cave) and/or
@@ -107,7 +114,10 @@ impl std::error::Error for PresetError {}
 impl ChannelPreset {
     /// Whether noise suppression is on.
     pub fn denoise_on(&self) -> bool {
-        self.denoise == Some(DenoiseChoice::Rnnoise)
+        matches!(
+            self.denoise,
+            Some(DenoiseChoice::Rnnoise | DenoiseChoice::DeepFilterNet)
+        )
     }
 }
 

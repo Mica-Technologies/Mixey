@@ -40,3 +40,13 @@ opt-level = 3
 
 [profile.dev.package.nnnoiseless]
 opt-level = 3
+
+# DeepFilterNet inference is far too slow unoptimised for its tests.
+[profile.dev.package.dfn3_rs]
+opt-level = 3
+
+[profile.dev.package.realfft]
+opt-level = 3
+
+[profile.dev.package.rustfft]
+opt-level = 3

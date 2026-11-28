@@ -11,9 +11,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use mixey_denoise::DenoiseMode;
 use mixey_dsp::{CompressorSettings, EqSettings, GateSettings};
 use mixey_host::{AudioHost, Direction};
-use mixey_presets::Preset;
+use mixey_presets::{DenoiseChoice, Preset};
 use mixey_session::{
     CHANNELS, RunningSession, SessionConfig, SessionSummary, Status, channel_index, mix_index,
 };
@@ -380,7 +381,10 @@ fn voice_styles() -> Vec<VoiceStyleInfo> {
 #[derive(Serialize)]
 struct ChannelEffects {
     channel: String,
-    denoise: bool,
+    /// "off", "rnnoise" or "deepfilternet".
+    denoise: &'static str,
+    /// DeepFilterNet strength in dB (100 = no limit).
+    denoise_strength_db: f32,
     eq: EqSettings,
     /// `None` when the channel has no gate (only the mic always has one).
     gate: Option<GateSettings>,
@@ -397,7 +401,8 @@ fn channel_effects(state: State<'_, AppState>, channel: String) -> CommandResult
             .ok_or_else(|| format!("{channel} has no input in this session"))?;
         Ok(ChannelEffects {
             channel: CHANNELS[index].to_owned(),
-            denoise: c.denoise.enabled(),
+            denoise: denoise_name(c.denoise.mode()),
+            denoise_strength_db: c.denoise.strength_db(),
             eq: c.eq.settings(),
             gate: c.gate.as_ref().map(|g| g.settings()),
             compressor: c.compressor.as_ref().map(|g| g.settings()),
@@ -424,30 +429,52 @@ fn set_eq(
     })
 }
 
-/// Switches noise suppression on a channel. An explicit "off" is saved too, so it overrides a
-/// preset that turns it on.
+fn denoise_name(mode: DenoiseMode) -> &'static str {
+    match mode {
+        DenoiseMode::Off => "off",
+        DenoiseMode::Rnnoise => "rnnoise",
+        DenoiseMode::DeepFilter => "deepfilternet",
+    }
+}
+
+fn denoise_choice(name: &str) -> CommandResult<(DenoiseMode, DenoiseChoice)> {
+    match name {
+        "off" => Ok((DenoiseMode::Off, DenoiseChoice::Off)),
+        "rnnoise" => Ok((DenoiseMode::Rnnoise, DenoiseChoice::Rnnoise)),
+        "deepfilternet" => Ok((DenoiseMode::DeepFilter, DenoiseChoice::DeepFilterNet)),
+        other => Err(format!("unknown noise suppression {other:?}")),
+    }
+}
+
+/// Sets a channel's noise suppression: `mode` is "off", "rnnoise" or "deepfilternet", and
+/// `strength_db` (DeepFilterNet only) how far noise may be pushed down. An explicit "off" is
+/// saved too, so it overrides a preset that turns suppression on.
 #[tauri::command(async)]
 fn set_denoise(
     app: AppHandle,
     state: State<'_, AppState>,
     channel: String,
-    enabled: bool,
+    mode: String,
+    strength_db: Option<f32>,
 ) -> CommandResult<()> {
     let index = channel_index(&channel).map_err(text)?;
+    let (engine, choice) = denoise_choice(&mode)?;
     with_session(&state, |s| {
         let c = s.controls(index).ok_or("that channel has no input")?;
-        c.denoise.set_enabled(enabled);
+        if let Some(db) = strength_db {
+            c.denoise.set_strength_db(db);
+        }
+        c.denoise.set_mode(engine);
         Ok(())
     })?;
     remember(&app, &state, |c| {
-        c.channels.entry(channel).or_default().denoise = Some(if enabled {
-            mixey_presets::DenoiseChoice::Rnnoise
-        } else {
-            mixey_presets::DenoiseChoice::Off
-        });
+        let section = c.channels.entry(channel).or_default();
+        section.denoise = Some(choice);
+        if strength_db.is_some() {
+            section.denoise_strength_db = strength_db;
+        }
     })
 }
-
 #[tauri::command(async)]
 fn set_gate(
     app: AppHandle,
@@ -603,10 +630,13 @@ fn save_preset(
             let Some(c) = s.controls(index) else { continue };
             let eq = c.eq.settings();
             let section = mixey_presets::ChannelPreset {
-                denoise: c
-                    .denoise
-                    .enabled()
-                    .then_some(mixey_presets::DenoiseChoice::Rnnoise),
+                denoise: match c.denoise.mode() {
+                    DenoiseMode::Off => None,
+                    DenoiseMode::Rnnoise => Some(DenoiseChoice::Rnnoise),
+                    DenoiseMode::DeepFilter => Some(DenoiseChoice::DeepFilterNet),
+                },
+                denoise_strength_db: (c.denoise.mode() == DenoiseMode::DeepFilter)
+                    .then(|| c.denoise.strength_db()),
                 gate: c.gate.as_ref().map(|g| g.settings()).filter(|g| g.enabled),
                 voice: c
                     .voice

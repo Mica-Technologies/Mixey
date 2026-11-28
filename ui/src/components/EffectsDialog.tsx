@@ -16,6 +16,8 @@ import Stack from "@mui/material/Stack";
 import Switch from "@mui/material/Switch";
 import Tab from "@mui/material/Tab";
 import Tabs from "@mui/material/Tabs";
+import ToggleButton from "@mui/material/ToggleButton";
+import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
 import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
 import AddRounded from "@mui/icons-material/AddRounded";
@@ -29,6 +31,7 @@ import {
   api,
   errorText,
   type ChannelEffects,
+  type DenoiseEngine,
   type ChannelName,
   type CompressorSettings,
   type GateSettings,
@@ -404,35 +407,78 @@ interface Props {
 }
 
 /** Effects for one channel. Every change applies live and is saved with the session. */
-/** Noise suppression on/off for a channel, applied live. */
-function DenoiseSwitch({ channel, initial }: { channel: ChannelName; initial: boolean }) {
-  const [on, setOn] = useState(initial);
+/** Noise suppression engine and strength for a channel, applied live. */
+function DenoisePicker({
+  channel,
+  initial,
+  initialStrength,
+}: {
+  channel: ChannelName;
+  initial: DenoiseEngine;
+  initialStrength: number;
+}) {
+  const [engine, setEngine] = useState<DenoiseEngine>(initial);
+  const [strength, setStrength] = useState(initialStrength);
   const [error, setError] = useState<string | null>(null);
+  const send = useThrottled(
+    useCallback(
+      (value: { engine: DenoiseEngine; strength: number }) =>
+        api
+          .setDenoise(channel, value.engine, value.strength)
+          .catch((e) => setError(errorText(e))),
+      [channel],
+    ),
+  );
+  const change = (next: { engine: DenoiseEngine; strength: number }) => {
+    setEngine(next.engine);
+    setStrength(next.strength);
+    setError(null);
+    send(next);
+  };
+  const help: Record<DenoiseEngine, string> = {
+    off: "No noise suppression on this channel.",
+    rnnoise: "Very light on the CPU; good on fans, hum and steady background noise. Adds 10 ms.",
+    deepfilternet:
+      "Stronger: also removes hiss, keyboard clicks and voices in the background. Adds 40 ms and a little more CPU.",
+  };
   return (
     <Card sx={{ borderRadius: 4, px: 2, py: 1.5, mb: 2 }}>
-      <FormControlLabel
-        control={
-          <Switch
-            checked={on}
-            onChange={(e) => {
-              const next = e.target.checked;
-              setOn(next);
-              setError(null);
-              api.setDenoise(channel, next).catch((err) => {
-                setOn(!next);
-                setError(errorText(err));
-              });
-            }}
-          />
-        }
-        label={<Typography variant="subtitle1">Noise suppression</Typography>}
-      />
-      <Typography variant="body2" color="text.secondary">
-        {channel === "mic"
-          ? "Removes fans, hum and background noise from your mic before anyone hears it."
-          : "Cleans up noise in what this channel plays, for example a friend's noisy mic in Chat."}{" "}
-        Adds 10 ms of delay while on.
+      <Stack direction="row" spacing={2} sx={{ alignItems: "center", flexWrap: "wrap" }} useFlexGap>
+        <Typography variant="subtitle1" sx={{ flexGrow: 1 }}>
+          Noise suppression
+        </Typography>
+        <ToggleButtonGroup
+          size="small"
+          exclusive
+          value={engine}
+          onChange={(_, v) => v && change({ engine: v, strength })}
+          aria-label="Noise suppression"
+        >
+          <ToggleButton value="off">Off</ToggleButton>
+          <ToggleButton value="rnnoise">Light</ToggleButton>
+          <ToggleButton value="deepfilternet">Strong</ToggleButton>
+        </ToggleButtonGroup>
+      </Stack>
+      <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+        {help[engine]}
+        {channel !== "mic" && engine !== "off" && " Useful on Chat for a friend's noisy mic."}
       </Typography>
+      {engine === "deepfilternet" && (
+        <Box sx={{ mt: 1, maxWidth: 360 }}>
+          <Labeled label="Strength" value={strength >= 100 ? "Maximum" : `${strength.toFixed(0)} dB`}>
+            <Slider
+              size="small"
+              min={6}
+              max={100}
+              step={1}
+              value={strength}
+              aria-label="Noise suppression strength"
+              getAriaValueText={(v) => (v >= 100 ? "maximum" : `${v} decibels`)}
+              onChange={(_, v) => change({ engine, strength: v as number })}
+            />
+          </Labeled>
+        </Box>
+      )}
       {error && (
         <Alert severity="error" sx={{ mt: 1 }}>
           {error}
@@ -441,7 +487,6 @@ function DenoiseSwitch({ channel, initial }: { channel: ChannelName; initial: bo
     </Card>
   );
 }
-
 export default function EffectsDialog({ channel, title, onClose }: Props) {
   const [effects, setEffects] = useState<ChannelEffects | null>(null);
   const [tab, setTab] = useState(0);
@@ -466,7 +511,13 @@ export default function EffectsDialog({ channel, title, onClose }: Props) {
       </Tabs>
       <DialogContent dividers sx={{ minHeight: 420 }}>
         {error && <Alert severity="error">{error}</Alert>}
-        {effects && channel && <DenoiseSwitch channel={channel} initial={effects.denoise} />}
+        {effects && channel && (
+          <DenoisePicker
+            channel={channel}
+            initial={effects.denoise}
+            initialStrength={effects.denoise_strength_db}
+          />
+        )}
         {effects && channel && tab === 0 && <EqTab channel={channel} initial={effects.eq} />}
         {effects && channel && tab === 1 && (
           <DynamicsTab channel={channel} gate={effects.gate} compressor={effects.compressor} />

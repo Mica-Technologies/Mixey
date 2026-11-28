@@ -70,7 +70,8 @@ const state = {
   balance: 0,
   voice: neutralVoice(),
   eq: CH.map((): EqSettings => ({ preamp_db: 0, bands: [] })),
-  denoise: [false, false, false, false, true],
+  denoise: ["off", "off", "off", "off", "rnnoise"] as string[],
+  denoiseStrength: [100, 100, 100, 100, 100],
   gate: {
     enabled: true,
     threshold_db: -45,
@@ -102,7 +103,8 @@ state.eq[4] = {
 
 function liveEffects(i: number): string[] {
   const out: string[] = [];
-  if (state.denoise[i]) out.push("RNNoise");
+  if (state.denoise[i] === "rnnoise") out.push("RNNoise");
+  if (state.denoise[i] === "deepfilternet") out.push("DeepFilterNet");
   if (i === 4 && state.gate.enabled) out.push("gate");
   if (i === 4 && state.voice.enabled) out.push("voice");
   if (state.eq[i].bands.length || state.eq[i].preamp_db) out.push("EQ");
@@ -221,6 +223,7 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
         return {
           channel: args.channel,
           denoise: state.denoise[i],
+          denoise_strength_db: state.denoiseStrength[i],
           eq: state.eq[i],
           gate: i === 4 ? state.gate : null,
           compressor: i === 4 ? state.compressor : null,
@@ -228,7 +231,8 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
         };
       }
       case "set_denoise":
-        state.denoise[ch(args.channel)] = args.enabled as boolean;
+        state.denoise[ch(args.channel)] = args.mode as string;
+        if (typeof args.strengthDb === "number") state.denoiseStrength[ch(args.channel)] = args.strengthDb;
         return null;
       case "set_eq":
         state.eq[ch(args.channel)] = args.eq as EqSettings;

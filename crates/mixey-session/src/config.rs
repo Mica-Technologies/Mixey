@@ -81,6 +81,9 @@ impl SessionConfig {
             if over.denoise.is_some() {
                 settings.denoise = over.denoise;
             }
+            if over.denoise_strength_db.is_some() {
+                settings.denoise_strength_db = over.denoise_strength_db;
+            }
             if over.gate.is_some() {
                 settings.gate = over.gate;
             }

@@ -7,5 +7,6 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+dfn3_rs = "0.1.2"
 mixey-core.workspace = true
 nnnoiseless = { version = "0.5.2", default-features = false }

@@ -119,9 +119,13 @@ export interface CompressorSettings {
 }
 
 /** A channel's editable effects, as running. */
+export type DenoiseEngine = "off" | "rnnoise" | "deepfilternet";
+
 export interface ChannelEffects {
   channel: ChannelName;
-  denoise: boolean;
+  denoise: DenoiseEngine;
+  /** DeepFilterNet strength in dB (100 = no limit). */
+  denoise_strength_db: number;
   eq: EqSettings;
   gate: GateSettings | null;
   compressor: CompressorSettings | null;
@@ -197,8 +201,8 @@ export const api = {
   voiceStyles: () => invoke<VoiceStyleInfo[]>("voice_styles"),
   channelEffects: (channel: ChannelName) => invoke<ChannelEffects>("channel_effects", { channel }),
   setEq: (channel: ChannelName, eq: EqSettings) => invoke<void>("set_eq", { channel, eq }),
-  setDenoise: (channel: ChannelName, enabled: boolean) =>
-    invoke<void>("set_denoise", { channel, enabled }),
+  setDenoise: (channel: ChannelName, mode: DenoiseEngine, strengthDb?: number) =>
+    invoke<void>("set_denoise", { channel, mode, strengthDb: strengthDb ?? null }),
   setGate: (channel: ChannelName, gate: GateSettings) => invoke<void>("set_gate", { channel, gate }),
   setCompressor: (channel: ChannelName, compressor: CompressorSettings) =>
     invoke<void>("set_compressor", { channel, compressor }),
