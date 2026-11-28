@@ -15,6 +15,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 anyhow = "1.0.105"
+mixey-dsp = { workspace = true, features = ["serde"] }
 mixey-host.workspace = true
 mixey-presets.workspace = true
 mixey-session.workspace = true

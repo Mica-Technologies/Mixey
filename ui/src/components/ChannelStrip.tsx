@@ -9,6 +9,7 @@ import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
 import VolumeOffRounded from "@mui/icons-material/VolumeOffRounded";
 import VolumeUpRounded from "@mui/icons-material/VolumeUpRounded";
+import TuneRounded from "@mui/icons-material/TuneRounded";
 
 import Meter from "./Meter";
 import { gainLabel } from "../api";
@@ -27,12 +28,15 @@ export interface ChannelStripProps {
   onMute: (muted: boolean) => void;
   peak: number;
   effects: string[];
+  /** Opens this channel's effects (EQ, gate, compressor). */
+  onEffects: () => void;
 }
 
 const MAX_GAIN = 2; // +6 dB at the top of the fader
 
 export default function ChannelStrip(props: ChannelStripProps) {
-  const { title, icon, device, value, faderLabel, onChange, muted, onMute, peak, effects } = props;
+  const { title, icon, device, value, faderLabel, onChange, muted, onMute, peak, effects, onEffects } =
+    props;
   // While dragging, show the local value instead of the (slightly delayed) polled one.
   const [dragValue, setDragValue] = useState<number | null>(null);
   const shown = dragValue ?? value;
@@ -97,28 +101,34 @@ export default function ChannelStrip(props: ChannelStripProps) {
         {gainLabel(shown)}
       </Typography>
 
-      <Tooltip title={muted ? `Unmute ${title}` : `Mute ${title}`}>
-        <span>
-          <IconButton
-            aria-label={muted ? `Unmute ${title}` : `Mute ${title}`}
-            aria-pressed={muted}
-            color={muted ? "error" : "default"}
-            disabled={!connected}
-            onClick={() => onMute(!muted)}
-          >
-            {muted ? <VolumeOffRounded /> : <VolumeUpRounded />}
-          </IconButton>
-        </span>
-      </Tooltip>
-
+      <Stack direction="row" spacing={1}>
+        <Tooltip title={muted ? `Unmute ${title}` : `Mute ${title}`}>
+          <span>
+            <IconButton
+              aria-label={muted ? `Unmute ${title}` : `Mute ${title}`}
+              aria-pressed={muted}
+              color={muted ? "error" : "default"}
+              disabled={!connected}
+              onClick={() => onMute(!muted)}
+            >
+              {muted ? <VolumeOffRounded /> : <VolumeUpRounded />}
+            </IconButton>
+          </span>
+        </Tooltip>
+        <Tooltip title={`${title} effects: EQ${title === "Mic" ? ", gate, compressor" : ""}`}>
+          <span>
+            <IconButton aria-label={`${title} effects`} disabled={!connected} onClick={onEffects}>
+              <TuneRounded />
+            </IconButton>
+          </span>
+        </Tooltip>
+      </Stack>
       <Stack
         direction="row"
         useFlexGap
         sx={{ flexWrap: "wrap", gap: 0.5, justifyContent: "center", minHeight: 24 }}
       >
-        {effects
-          .filter((e) => !e.endsWith("(off)"))
-          .map((e) => (
+        {effects.map((e) => (
             <Chip key={e} label={e} size="small" variant="outlined" color="primary" />
           ))}
       </Stack>

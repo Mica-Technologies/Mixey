@@ -10,7 +10,7 @@ rust-version.workspace = true
 anyhow = "1.0.105"
 mixey-core.workspace = true
 mixey-denoise.workspace = true
-mixey-dsp.workspace = true
+mixey-dsp = { workspace = true, features = ["serde"] }
 mixey-host.workspace = true
 mixey-presets.workspace = true
 mixey-voice = { workspace = true, features = ["serde"] }

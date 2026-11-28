@@ -14,9 +14,9 @@ use mixey_presets::{ChannelPreset, DenoiseChoice, Preset, parse_apo};
 use mixey_voice::{VoiceControl, VoiceSettings};
 use serde::Serialize;
 
-use crate::chain::build_chain;
+use crate::chain::{ChannelControls, build_chain};
 use crate::commands::{Reply, apply_command};
-use crate::config::{self, CHANNELS, MIXES, SessionConfig, channel_index};
+use crate::config::{self, CHANNELS, MIXES, SessionConfig, channel_index, mix_index};
 
 pub const SAMPLE_RATE: u32 = mixey_denoise::RNNOISE_SAMPLE_RATE;
 /// Steady-state buffer between each input device and the engine: 20 ms, which covers one
@@ -45,18 +45,19 @@ pub fn load_apo(path: &Path) -> Result<(EqSettings, Vec<String>)> {
     Ok((import.settings, warnings))
 }
 
-/// The effects for one channel: the preset's section, then the session's overrides.
+/// The effects for one channel: the preset's section, an EQ file if given, then the session's
+/// own per-channel edits (which win, being the most recent).
 fn channel_settings(
     config: &SessionConfig,
     preset: Option<&Preset>,
     name: &str,
     warnings: &mut Vec<String>,
 ) -> Result<ChannelPreset> {
-    let mut settings = preset
-        .and_then(|p| p.channel(name))
-        .cloned()
-        .unwrap_or_default();
-    if let Some(path) = config.eq.get(name) {
+    let mut settings = config.channel_effects(preset, name);
+    let edited_eq = config.channels.get(name).is_some_and(|c| c.eq.is_some());
+    if let Some(path) = config.eq.get(name)
+        && !edited_eq
+    {
         let (eq, eq_warnings) = load_apo(path)?;
         settings.eq = Some(eq);
         warnings.extend(eq_warnings);
@@ -122,6 +123,8 @@ pub struct ChannelStatus {
     pub peak: f32,
     /// Clock correction on this input, in ppm.
     pub correction_ppm: Option<f32>,
+    /// Effects that currently change the sound, in chain order.
+    pub effects: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -141,7 +144,8 @@ pub struct RunningSession {
     // Declared first so the streams stop before anything they reference is dropped.
     streams: Vec<(String, Box<dyn Stream>)>,
     control: EngineControl,
-    voice: Option<VoiceControl>,
+    /// Live effect controls per wired channel (by channel index).
+    channel_controls: Vec<(usize, ChannelControls)>,
     input_stats: Vec<(usize, Arc<DriftStats>)>,
     output_stats: Vec<(usize, Arc<DriftStats>)>,
     pump_stats: Arc<PumpStats>,
@@ -162,16 +166,14 @@ impl RunningSession {
 
         let (mut engine, control) = Engine::new(EngineConfig::sonar_layout(SAMPLE_RATE))?;
         let mut warnings = Vec::new();
-        let mut voice = None;
+        let mut channel_controls = Vec::new();
         let mut effect_lists = Vec::new();
         for input in &plan.inputs {
             let name = CHANNELS[input.channel];
             let settings = channel_settings(config, preset.as_ref(), name, &mut warnings)?;
             let chain = build_chain(&settings, name == "mic", SAMPLE_RATE);
-            let labels: Vec<String> = chain.labels().iter().map(|l| l.to_string()).collect();
-            if name == "mic" {
-                voice = chain.voice.clone();
-            }
+            let labels = chain.labels();
+            channel_controls.push((input.channel, chain.controls.clone()));
             for stage in chain.stages {
                 engine
                     .push_processor(input.channel, stage.processor)
@@ -183,6 +185,18 @@ impl RunningSession {
         for (name, volume) in &config.volume {
             control
                 .set_channel_gain(channel_index(name)?, *volume)
+                .map_err(|_| anyhow!("bad channel"))?;
+        }
+        for (mix, levels) in &config.sends {
+            for (channel, level) in levels {
+                control
+                    .set_send(mix_index(mix)?, channel_index(channel)?, *level)
+                    .map_err(|_| anyhow!("bad send"))?;
+            }
+        }
+        for channel in &config.mute {
+            control
+                .set_channel_mute(channel_index(channel)?, true)
                 .map_err(|_| anyhow!("bad channel"))?;
         }
         if let Some(balance) = config.balance {
@@ -282,7 +296,7 @@ impl RunningSession {
         Ok(Self {
             streams,
             control,
-            voice,
+            channel_controls,
             input_stats,
             output_stats,
             pump_stats,
@@ -302,13 +316,22 @@ impl RunningSession {
         &self.control
     }
 
+    /// The mic's voice changer, when the session has a mic input.
     pub fn voice(&self) -> Option<&VoiceControl> {
-        self.voice.as_ref()
+        self.controls(channel_index("mic").ok()?)?.voice.as_ref()
+    }
+
+    /// Live effect controls of a wired channel.
+    pub fn controls(&self, channel: usize) -> Option<&ChannelControls> {
+        self.channel_controls
+            .iter()
+            .find(|(c, _)| *c == channel)
+            .map(|(_, controls)| controls)
     }
 
     /// Runs a live command (`vol game 0.5`, `voice deep`, ...).
     pub fn command(&self, line: &str) -> Result<Reply> {
-        apply_command(line, &self.control, self.voice.as_ref())
+        apply_command(line, &self.control, self.voice())
     }
 
     /// The first device that stopped, if any.
@@ -354,6 +377,10 @@ impl RunningSession {
                     .iter()
                     .find(|(ch, _)| *ch == i)
                     .map(|(_, s)| s.correction_ppm()),
+                effects: self
+                    .controls(i)
+                    .map(ChannelControls::active_effects)
+                    .unwrap_or_default(),
             })
             .collect();
         let mixes = MIXES
@@ -385,7 +412,7 @@ impl RunningSession {
             channels,
             mixes,
             balance: c.balance(0).unwrap_or(0.0),
-            voice: self.voice.as_ref().map(VoiceControl::settings),
+            voice: self.voice().map(VoiceControl::settings),
             underruns,
             overflow: self.output_overflow(),
             error: self.error(),

@@ -1,5 +1,9 @@
 //! The Mixey desktop app: the audio engine runs here (through `mixey-session`), the web UI
 //! controls it with the commands below, and closing the window keeps it running in the tray.
+//!
+//! Every change made in the UI is applied live and saved into the session file, so Mixey comes
+//! back the same way next time. Preset files are never modified: edits are stored as the
+//! session's own per-channel overrides.
 
 // No console window in release builds on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -7,12 +11,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use mixey_dsp::{CompressorSettings, EqSettings, GateSettings};
 use mixey_host::{AudioHost, Direction};
 use mixey_presets::Preset;
 use mixey_session::{
-    RunningSession, SessionConfig, SessionSummary, Status, channel_index, mix_index,
+    CHANNELS, RunningSession, SessionConfig, SessionSummary, Status, channel_index, mix_index,
 };
-use mixey_voice::{VoiceSettings, VoiceStyle};
+use mixey_voice::{VoiceSettings, VoiceSpec, VoiceStyle};
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -23,6 +28,8 @@ use tauri::{AppHandle, Manager, State, WindowEvent};
 #[derive(Default)]
 struct AppState {
     session: Mutex<Option<RunningSession>>,
+    /// The configuration of the running (or last) session, kept in step with live edits.
+    config: Mutex<SessionConfig>,
 }
 
 type CommandResult<T> = Result<T, String>;
@@ -44,6 +51,25 @@ fn platform_host() -> CommandResult<Box<dyn AudioHost>> {
 fn config_path(app: &AppHandle) -> CommandResult<PathBuf> {
     let dir = app.path().app_config_dir().map_err(text)?;
     Ok(dir.join("session.toml"))
+}
+
+fn save_config(app: &AppHandle, config: &SessionConfig) -> CommandResult<()> {
+    let path = config_path(app)?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(text)?;
+    }
+    std::fs::write(&path, toml::to_string(config).map_err(text)?).map_err(text)
+}
+
+/// Applies `edit` to the stored config and saves it.
+fn remember(
+    app: &AppHandle,
+    state: &State<'_, AppState>,
+    edit: impl FnOnce(&mut SessionConfig),
+) -> CommandResult<()> {
+    let mut config = state.config.lock().map_err(text)?;
+    edit(&mut config);
+    save_config(app, &config)
 }
 
 #[derive(Serialize)]
@@ -117,21 +143,40 @@ fn presets(app: AppHandle) -> CommandResult<Vec<PresetInfo>> {
 
 /// The last session the user started, or an empty one.
 #[tauri::command(async)]
-fn load_config(app: AppHandle) -> CommandResult<SessionConfig> {
+fn load_config(app: AppHandle, state: State<'_, AppState>) -> CommandResult<SessionConfig> {
     let path = config_path(&app)?;
-    if !path.exists() {
-        return Ok(SessionConfig::default());
-    }
-    SessionConfig::load(&path).map_err(|e| format!("{e:#}"))
+    let config = if path.exists() {
+        SessionConfig::load(&path).map_err(|e| format!("{e:#}"))?
+    } else {
+        SessionConfig::default()
+    };
+    *state.config.lock().map_err(text)? = config.clone();
+    Ok(config)
 }
 
-/// Starts (or restarts) the audio with `config`, and remembers it for next time.
+/// Starts (or restarts) the audio with `config`, and remembers it for next time. Effect edits
+/// and levels from the previous session carry over when the devices change.
 #[tauri::command(async)]
 fn start(
     app: AppHandle,
     state: State<'_, AppState>,
-    config: SessionConfig,
+    mut config: SessionConfig,
 ) -> CommandResult<SessionSummary> {
+    {
+        let previous = state.config.lock().map_err(text)?;
+        if config.channels.is_empty() {
+            config.channels = previous.channels.clone();
+        }
+        if config.sends.is_empty() {
+            config.sends = previous.sends.clone();
+        }
+        if config.volume.is_empty() {
+            config.volume = previous.volume.clone();
+        }
+        if config.balance.is_none() {
+            config.balance = previous.balance;
+        }
+    }
     let mut slot = state.session.lock().map_err(text)?;
     // Release the devices before opening them again.
     *slot = None;
@@ -139,12 +184,9 @@ fn start(
     let session = RunningSession::start(host.as_ref(), &config).map_err(|e| format!("{e:#}"))?;
     let summary = session.summary().clone();
     *slot = Some(session);
-
-    let path = config_path(&app)?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(text)?;
-    }
-    std::fs::write(&path, toml::to_string(&config).map_err(text)?).map_err(text)?;
+    drop(slot);
+    save_config(&app, &config)?;
+    *state.config.lock().map_err(text)? = config;
     Ok(summary)
 }
 
@@ -177,18 +219,37 @@ fn summary(state: State<'_, AppState>) -> CommandResult<Option<SessionSummary>> 
 }
 
 #[tauri::command(async)]
-fn set_volume(state: State<'_, AppState>, channel: String, volume: f32) -> CommandResult<()> {
+fn set_volume(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    channel: String,
+    volume: f32,
+) -> CommandResult<()> {
     let index = channel_index(&channel).map_err(text)?;
     with_session(&state, |s| {
         s.control().set_channel_gain(index, volume).map_err(text)
+    })?;
+    remember(&app, &state, |c| {
+        c.volume.insert(channel, volume);
     })
 }
 
 #[tauri::command(async)]
-fn set_mute(state: State<'_, AppState>, channel: String, muted: bool) -> CommandResult<()> {
+fn set_mute(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    channel: String,
+    muted: bool,
+) -> CommandResult<()> {
     let index = channel_index(&channel).map_err(text)?;
     with_session(&state, |s| {
         s.control().set_channel_mute(index, muted).map_err(text)
+    })?;
+    remember(&app, &state, |c| {
+        c.mute.retain(|m| m != &channel);
+        if muted {
+            c.mute.push(channel);
+        }
     })
 }
 
@@ -210,6 +271,7 @@ fn set_mix_volume(state: State<'_, AppState>, mix: String, volume: f32) -> Comma
 
 #[tauri::command(async)]
 fn set_send(
+    app: AppHandle,
     state: State<'_, AppState>,
     mix: String,
     channel: String,
@@ -217,42 +279,75 @@ fn set_send(
 ) -> CommandResult<()> {
     let m = mix_index(&mix).map_err(text)?;
     let c = channel_index(&channel).map_err(text)?;
-    with_session(&state, |s| s.control().set_send(m, c, level).map_err(text))
+    with_session(&state, |s| s.control().set_send(m, c, level).map_err(text))?;
+    remember(&app, &state, |config| {
+        config.sends.entry(mix).or_default().insert(channel, level);
+    })
 }
 
 #[tauri::command(async)]
-fn set_balance(state: State<'_, AppState>, value: f32) -> CommandResult<()> {
-    with_session(&state, |s| s.control().set_balance(0, value).map_err(text))
+fn set_balance(app: AppHandle, state: State<'_, AppState>, value: f32) -> CommandResult<()> {
+    with_session(&state, |s| s.control().set_balance(0, value).map_err(text))?;
+    remember(&app, &state, |c| c.balance = Some(value))
+}
+
+/// A voice as stored in the session file: every setting spelled out.
+fn voice_spec(s: &VoiceSettings) -> VoiceSpec {
+    VoiceSpec {
+        style: None,
+        enabled: Some(s.enabled),
+        pitch_semitones: Some(s.pitch_semitones),
+        formant_semitones: Some(s.formant_semitones),
+        preserve_formants: Some(s.preserve_formants),
+        ring_hz: Some(s.ring_hz),
+        ring_mix: Some(s.ring_mix),
+        radio: Some(s.radio),
+        drive: Some(s.drive),
+        echo_ms: Some(s.echo_ms),
+        echo_feedback: Some(s.echo_feedback),
+        echo_mix: Some(s.echo_mix),
+    }
+}
+
+fn apply_voice(
+    app: &AppHandle,
+    state: &State<'_, AppState>,
+    settings: &VoiceSettings,
+) -> CommandResult<VoiceSettings> {
+    let applied = with_session(state, |s| {
+        let voice = s
+            .voice()
+            .ok_or("the voice changer needs a mic input in the session")?;
+        voice.apply(settings);
+        Ok(voice.settings())
+    })?;
+    remember(app, state, |c| {
+        c.channels.entry("mic".into()).or_default().voice = Some(voice_spec(&applied));
+    })?;
+    Ok(applied)
 }
 
 /// `style`: one of the voice styles, or `None` for your normal voice.
 #[tauri::command(async)]
-fn set_voice(state: State<'_, AppState>, style: Option<String>) -> CommandResult<VoiceSettings> {
+fn set_voice(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    style: Option<String>,
+) -> CommandResult<VoiceSettings> {
     let settings = match style {
         None => VoiceSettings::off(),
         Some(name) => name.parse::<VoiceStyle>()?.settings(),
     };
-    with_session(&state, |s| {
-        let voice = s
-            .voice()
-            .ok_or("the voice changer needs a mic input in the session")?;
-        voice.apply(&settings);
-        Ok(voice.settings())
-    })
+    apply_voice(&app, &state, &settings)
 }
 
 #[tauri::command(async)]
 fn set_voice_settings(
+    app: AppHandle,
     state: State<'_, AppState>,
     settings: VoiceSettings,
 ) -> CommandResult<VoiceSettings> {
-    with_session(&state, |s| {
-        let voice = s
-            .voice()
-            .ok_or("the voice changer needs a mic input in the session")?;
-        voice.apply(&settings);
-        Ok(voice.settings())
-    })
+    apply_voice(&app, &state, &settings)
 }
 
 #[derive(Serialize)]
@@ -271,6 +366,112 @@ fn voice_styles() -> Vec<VoiceStyleInfo> {
             settings: s.settings(),
         })
         .collect()
+}
+
+/// A channel's editable effects, read from the running engine.
+#[derive(Serialize)]
+struct ChannelEffects {
+    channel: String,
+    denoise: bool,
+    eq: EqSettings,
+    /// `None` when the channel has no gate (only the mic always has one).
+    gate: Option<GateSettings>,
+    compressor: Option<CompressorSettings>,
+    limiter: bool,
+}
+
+#[tauri::command(async)]
+fn channel_effects(state: State<'_, AppState>, channel: String) -> CommandResult<ChannelEffects> {
+    let index = channel_index(&channel).map_err(text)?;
+    with_session(&state, |s| {
+        let c = s
+            .controls(index)
+            .ok_or_else(|| format!("{channel} has no input in this session"))?;
+        Ok(ChannelEffects {
+            channel: CHANNELS[index].to_owned(),
+            denoise: c.denoise,
+            eq: c.eq.settings(),
+            gate: c.gate.as_ref().map(|g| g.settings()),
+            compressor: c.compressor.as_ref().map(|g| g.settings()),
+            limiter: c.limiter,
+        })
+    })
+}
+
+#[tauri::command(async)]
+fn set_eq(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    channel: String,
+    eq: EqSettings,
+) -> CommandResult<()> {
+    let index = channel_index(&channel).map_err(text)?;
+    with_session(&state, |s| {
+        let c = s.controls(index).ok_or("that channel has no input")?;
+        c.eq.apply(&eq);
+        Ok(())
+    })?;
+    remember(&app, &state, |c| {
+        c.channels.entry(channel).or_default().eq = Some(eq);
+    })
+}
+
+#[tauri::command(async)]
+fn set_gate(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    channel: String,
+    gate: GateSettings,
+) -> CommandResult<()> {
+    let index = channel_index(&channel).map_err(text)?;
+    with_session(&state, |s| {
+        let g = s
+            .controls(index)
+            .and_then(|c| c.gate.as_ref())
+            .ok_or("that channel has no gate")?;
+        g.apply(&gate);
+        Ok(())
+    })?;
+    remember(&app, &state, |c| {
+        c.channels.entry(channel).or_default().gate = Some(gate);
+    })
+}
+
+#[tauri::command(async)]
+fn set_compressor(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    channel: String,
+    compressor: CompressorSettings,
+) -> CommandResult<()> {
+    let index = channel_index(&channel).map_err(text)?;
+    with_session(&state, |s| {
+        let k = s
+            .controls(index)
+            .and_then(|c| c.compressor.as_ref())
+            .ok_or("that channel has no compressor")?;
+        k.apply(&compressor);
+        Ok(())
+    })?;
+    remember(&app, &state, |c| {
+        c.channels.entry(channel).or_default().compressor = Some(compressor);
+    })
+}
+
+/// Reads an Equalizer APO / AutoEQ file chosen by the user. Returns the EQ and what was skipped.
+#[derive(Serialize)]
+struct EqImport {
+    eq: EqSettings,
+    warnings: Vec<String>,
+}
+
+#[tauri::command(async)]
+fn import_eq_text(text: String) -> EqImport {
+    let import = mixey_presets::parse_apo(&text);
+    EqImport {
+        eq: import.settings,
+        warnings: import.warnings,
+    }
 }
 
 fn show_main_window(app: &AppHandle) {
@@ -345,6 +546,11 @@ fn main() {
             set_voice,
             set_voice_settings,
             voice_styles,
+            channel_effects,
+            set_eq,
+            set_gate,
+            set_compressor,
+            import_eq_text,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Mixey");

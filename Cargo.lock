@@ -1878,6 +1878,7 @@ name = "mixey-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "mixey-dsp",
  "mixey-host",
  "mixey-host-win",
  "mixey-presets",

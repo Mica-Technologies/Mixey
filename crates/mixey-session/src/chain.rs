@@ -1,53 +1,111 @@
-//! Builds a channel's effect chain from preset settings.
+//! Builds a channel's effect chain from preset settings, keeping a live control for each effect.
 
 use mixey_core::Processor;
 use mixey_denoise::{ChannelMode, Rnnoise};
-use mixey_dsp::{Compressor, Gate, Limiter, ParametricEq};
+use mixey_dsp::{
+    Compressor, CompressorControl, CompressorSettings, EqControl, Gate, GateControl, GateSettings,
+    Limiter, ParametricEq,
+};
 use mixey_presets::{ChannelPreset, DenoiseChoice};
 use mixey_voice::{VoiceChanger, VoiceControl, VoiceSettings};
 
-/// A built effect with a short label for display.
+/// A built effect, ready to be pushed into the engine.
 pub struct Stage {
-    pub label: &'static str,
     pub processor: Box<dyn Processor>,
+}
+
+/// Live handles to a channel's effects. Cheap to clone.
+#[derive(Clone)]
+pub struct ChannelControls {
+    /// RNNoise cannot be switched while running; this says whether the chain has it.
+    pub denoise: bool,
+    /// Every channel has an EQ (an empty one passes audio untouched).
+    pub eq: EqControl,
+    /// Present on the mic, and on any channel whose preset has one.
+    pub gate: Option<GateControl>,
+    pub voice: Option<VoiceControl>,
+    pub compressor: Option<CompressorControl>,
+    pub limiter: bool,
+}
+
+impl ChannelControls {
+    /// Names of the effects that currently change the sound, in chain order.
+    pub fn active_effects(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.denoise {
+            out.push("RNNoise".to_owned());
+        }
+        if self.gate.as_ref().is_some_and(|g| g.settings().enabled) {
+            out.push("gate".to_owned());
+        }
+        if self.voice.as_ref().is_some_and(|v| v.settings().enabled) {
+            out.push("voice".to_owned());
+        }
+        let eq = self.eq.settings();
+        if !eq.bands.is_empty() || eq.preamp_db != 0.0 {
+            out.push("EQ".to_owned());
+        }
+        if self
+            .compressor
+            .as_ref()
+            .is_some_and(|c| c.settings().enabled)
+        {
+            out.push("compressor".to_owned());
+        }
+        if self.limiter {
+            out.push("limiter".to_owned());
+        }
+        out
+    }
 }
 
 pub struct Chain {
     pub stages: Vec<Stage>,
-    /// Live control of the voice changer, when the chain has one.
-    pub voice: Option<VoiceControl>,
+    pub controls: ChannelControls,
 }
 
 impl Chain {
-    pub fn labels(&self) -> Vec<&'static str> {
-        self.stages.iter().map(|s| s.label).collect()
+    /// Active effect names, for display.
+    pub fn labels(&self) -> Vec<String> {
+        self.controls.active_effects()
     }
 }
 
 /// Effects in their fixed order: denoise, gate, voice, EQ, compressor, limiter.
 ///
-/// `mic` picks the mono denoise mode and always adds a voice changer (switched off unless the
-/// preset turns it on), so voices can be changed live.
+/// `mic` picks the mono denoise mode and always adds a gate, voice changer and compressor
+/// (switched off unless the preset turns them on) so they can be set up live.
 pub fn build_chain(preset: &ChannelPreset, mic: bool, sample_rate: u32) -> Chain {
     let mut stages = Vec::new();
-    let mut voice = None;
-    if preset.denoise == DenoiseChoice::Rnnoise {
+    let denoise = preset.denoise == DenoiseChoice::Rnnoise;
+    if denoise {
         let mode = if mic {
             ChannelMode::Mono
         } else {
             ChannelMode::Stereo
         };
         stages.push(Stage {
-            label: "RNNoise",
             processor: Box::new(Rnnoise::new(mode)),
         });
     }
-    if let Some(gate) = &preset.gate {
-        stages.push(Stage {
-            label: "gate",
-            processor: Box::new(Gate::new(gate, sample_rate).0),
-        });
+
+    let gate = match (&preset.gate, mic) {
+        (Some(settings), _) => Some(*settings),
+        (None, true) => Some(GateSettings {
+            enabled: false,
+            ..GateSettings::default()
+        }),
+        (None, false) => None,
     }
+    .map(|settings| {
+        let (gate, control) = Gate::new(&settings, sample_rate);
+        stages.push(Stage {
+            processor: Box::new(gate),
+        });
+        control
+    });
+
+    let mut voice = None;
     if mic || preset.voice.is_some() {
         let settings = preset
             .voice
@@ -57,54 +115,83 @@ pub fn build_chain(preset: &ChannelPreset, mic: bool, sample_rate: u32) -> Chain
         // Only fails if the C++ pitch shifter cannot allocate; the chain then has no voice.
         if let Some((changer, control)) = VoiceChanger::new(&settings, sample_rate) {
             stages.push(Stage {
-                label: if settings.enabled {
-                    "voice"
-                } else {
-                    "voice (off)"
-                },
                 processor: Box::new(changer),
             });
             voice = Some(control);
         }
     }
-    if let Some(eq) = &preset.eq {
-        stages.push(Stage {
-            label: "EQ",
-            processor: Box::new(ParametricEq::new(eq, sample_rate).0),
-        });
+
+    let (eq, eq_control) = ParametricEq::new(&preset.eq.clone().unwrap_or_default(), sample_rate);
+    stages.push(Stage {
+        processor: Box::new(eq),
+    });
+
+    let compressor = match (&preset.compressor, mic) {
+        (Some(settings), _) => Some(*settings),
+        (None, true) => Some(CompressorSettings {
+            enabled: false,
+            ..CompressorSettings::default()
+        }),
+        (None, false) => None,
     }
-    if let Some(compressor) = &preset.compressor {
+    .map(|settings| {
+        let (compressor, control) = Compressor::new(&settings, sample_rate);
         stages.push(Stage {
-            label: "compressor",
-            processor: Box::new(Compressor::new(compressor, sample_rate).0),
+            processor: Box::new(compressor),
         });
-    }
+        control
+    });
+
+    let limiter = preset.limiter_ceiling_db.is_some();
     if let Some(ceiling) = preset.limiter_ceiling_db {
         stages.push(Stage {
-            label: "limiter",
             processor: Box::new(Limiter::new(ceiling, 50.0, sample_rate)),
         });
     }
-    Chain { stages, voice }
+
+    Chain {
+        stages,
+        controls: ChannelControls {
+            denoise,
+            eq: eq_control,
+            gate,
+            voice,
+            compressor,
+            limiter,
+        },
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mixey_dsp::{CompressorSettings, EqSettings, GateSettings};
+    use mixey_dsp::{EqBand, EqSettings, FilterKind};
     use mixey_voice::{VoiceSpec, VoiceStyle};
 
     #[test]
-    fn empty_preset_builds_nothing_except_the_mic_voice_slot() {
+    fn every_channel_can_be_edited_live() {
         let game = build_chain(&ChannelPreset::default(), false, 48_000);
-        assert!(game.stages.is_empty() && game.voice.is_none());
+        assert!(game.labels().is_empty(), "nothing active yet");
+        assert!(game.controls.gate.is_none() && game.controls.voice.is_none());
+        game.controls
+            .eq
+            .set_band(0, &EqBand::new(FilterKind::Peaking, 1_000.0, 1.0, 3.0));
+        assert_eq!(game.labels(), ["EQ"]);
+
         let mic = build_chain(&ChannelPreset::default(), true, 48_000);
-        assert_eq!(mic.labels(), ["voice (off)"]);
-        assert!(mic.voice.is_some());
+        assert!(mic.labels().is_empty());
+        let gate = mic.controls.gate.as_ref().unwrap();
+        gate.apply(&GateSettings::default());
+        mic.controls
+            .voice
+            .as_ref()
+            .unwrap()
+            .apply(&VoiceStyle::Robot.settings());
+        assert_eq!(mic.labels(), ["gate", "voice"]);
     }
 
     #[test]
-    fn stages_come_in_fixed_order() {
+    fn preset_effects_are_active_in_fixed_order() {
         let preset = ChannelPreset {
             denoise: DenoiseChoice::Rnnoise,
             gate: Some(GateSettings::default()),
@@ -121,5 +208,6 @@ mod tests {
             chain.labels(),
             ["RNNoise", "gate", "voice", "EQ", "compressor", "limiter"]
         );
+        assert_eq!(chain.stages.len(), 6);
     }
 }

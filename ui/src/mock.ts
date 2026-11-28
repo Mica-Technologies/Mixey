@@ -1,6 +1,15 @@
 // A stand-in backend for previewing the UI in a plain browser (`pnpm dev` without Tauri).
 // It never touches audio; it fakes devices, a session and moving meters.
-import type { Device, SessionConfig, SessionSummary, Status, VoiceSettings } from "./api";
+import type {
+  CompressorSettings,
+  Device,
+  GateSettings,
+  SessionConfig,
+  SessionSummary,
+  Status,
+  VoiceSettings,
+} from "./api";
+import { type EqSettings } from "./eq";
 
 const devices: Device[] = [
   { id: "mic", name: "Microphone (USB Headset)", direction: "capture", is_default: true, cable: null },
@@ -54,7 +63,46 @@ const state = {
   ],
   balance: 0,
   voice: neutralVoice(),
+  eq: CH.map((): EqSettings => ({ preamp_db: 0, bands: [] })),
+  gate: {
+    enabled: true,
+    threshold_db: -45,
+    hysteresis_db: 6,
+    attack_ms: 1,
+    hold_ms: 120,
+    release_ms: 150,
+    range_db: -40,
+  } as GateSettings,
+  compressor: {
+    enabled: true,
+    threshold_db: -22,
+    ratio: 3,
+    knee_db: 6,
+    attack_ms: 5,
+    release_ms: 100,
+    makeup_db: 4,
+  } as CompressorSettings,
 };
+// The mic starts with the clean-mic preset's EQ.
+state.eq[4] = {
+  preamp_db: 0,
+  bands: [
+    { enabled: true, kind: "high_pass", freq_hz: 90, q: 0.71, gain_db: 0 },
+    { enabled: true, kind: "peaking", freq_hz: 250, q: 1, gain_db: -2 },
+    { enabled: true, kind: "peaking", freq_hz: 3500, q: 1, gain_db: 2.5 },
+  ],
+};
+
+function liveEffects(i: number): string[] {
+  const out: string[] = [];
+  if (i === 4) out.push("RNNoise");
+  if (i === 4 && state.gate.enabled) out.push("gate");
+  if (i === 4 && state.voice.enabled) out.push("voice");
+  if (state.eq[i].bands.length || state.eq[i].preamp_db) out.push("EQ");
+  if (i === 4 && state.compressor.enabled) out.push("compressor");
+  if (i === 4) out.push("limiter");
+  return out;
+}
 
 function makeSummary(c: SessionConfig): SessionSummary {
   return {
@@ -86,6 +134,7 @@ function status(): Status {
       muted: state.muted[i],
       peak: summary?.inputs.some((x) => x.channel === n) ? wave(i) * state.volume[i] : 0,
       correction_ppm: 12,
+      effects: summary?.inputs.some((x) => x.channel === n) ? liveEffects(i) : [],
     })),
     mixes: (["personal", "stream", "mic"] as const).map((n, m) => ({
       name: n,
@@ -159,6 +208,28 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
           ? { ...neutralVoice(), enabled: true, ...styles[args.style as string] }
           : neutralVoice();
         return state.voice;
+      case "channel_effects": {
+        const i = ch(args.channel);
+        return {
+          channel: args.channel,
+          denoise: i === 4,
+          eq: state.eq[i],
+          gate: i === 4 ? state.gate : null,
+          compressor: i === 4 ? state.compressor : null,
+          limiter: i === 4,
+        };
+      }
+      case "set_eq":
+        state.eq[ch(args.channel)] = args.eq as EqSettings;
+        return null;
+      case "set_gate":
+        state.gate = args.gate as GateSettings;
+        return null;
+      case "set_compressor":
+        state.compressor = args.compressor as CompressorSettings;
+        return null;
+      case "import_eq_text":
+        return { eq: { preamp_db: -3, bands: [{ enabled: true, kind: "low_shelf", freq_hz: 105, q: 0.7, gain_db: 4 }] }, warnings: ["(preview: file contents not parsed)"] };
       case "voice_styles":
         return Object.entries(styles).map(([name, s]) => ({ name, settings: { ...neutralVoice(), enabled: true, ...s } }));
       default:

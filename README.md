@@ -62,7 +62,7 @@ Mixey aims to give you the same everyday tools:
 | Several devices at once | Every channel from its own device, every mix to its own device, clocks kept in sync | Done (`mixey run`) |
 | Loopback inputs | Any playback device (such as a cable's input side) can feed a channel | Done; awaiting a live signal check with a cable |
 | Streamer mode | A separate mix for your stream, independent of what you hear | Works in session files; no UI yet |
-| Desktop app | Mixer window: channel strips, meters, mix slider, voice picker, device setup; keeps running in the tray | First version (no EQ editor or installer yet) |
+| Desktop app | Mixer window: channel strips, meters, mix slider, voice picker, EQ editor, mic gate/compressor, device setup; remembers everything; keeps running in the tray | Done (no installer yet) |
 | Voice changer | Deeper or higher voice that still sounds human, chipmunk, monster, robot, radio, echo; switch live | Done (command line) |
 | Better noise suppression | DeepFilterNet, for keyboard clicks and voices in the background | Planned |
 | Linux (PipeWire) | Mixey's own virtual devices with no driver needed | Planned |
@@ -116,6 +116,15 @@ mix plays, and a preset; Mixey remembers the setup for next time. With a stream 
 **Personal mix / Stream mix** switches which mix the faders edit, so your stream can hear a
 different balance than you do. Closing the window keeps Mixey running in the system tray;
 **Quit Mixey** in the tray menu stops it.
+
+The **effects** button on each strip opens that channel's EQ: a live response curve, up to 16
+bands (bell, shelves, high/low pass, notch, band pass), the Sonar-style 10-band layout, and
+**Import AutoEQ / Equalizer APO** for headphone corrections. The mic also has **Mic processing**:
+noise gate and compressor. Everything you change (levels, mutes, balance, voice, EQ, gate,
+compressor) applies immediately and is saved with your session; preset files are never
+modified.
+
+![Editing the mic's EQ](docs/images/eq.png)
 
 Run it from source (needs [Node.js](https://nodejs.org) 24 and [pnpm](https://pnpm.io) as well
 as Rust):
@@ -394,8 +403,9 @@ presets are already platform-independent and are tested on Linux in CI.
 2. **Everyday Windows use:** done: several channels and outputs at once, loopback inputs,
    clock-drift correction, session files, live commands. Next: per-app routing from Mixey
    itself, lower latency.
-3. **Desktop app:** first version done (Tauri, Material design: strips, meters, mix slider, voice
-   picker, device setup, tray). Next: EQ curve editor, preset editing, installer, start at login.
+3. **Desktop app:** done (Tauri, Material design: strips, meters, mix slider, voice picker, EQ
+   editor, gate and compressor, device setup, tray, everything remembered). Next: installer, start at
+   login, saving your own presets.
 4. **Voice changer:** done on the command line (pitch and formant shift, robot, radio, echo,
    live switching). Next: a push-to-talk-style hotkey and controls in the app.
 5. **Streamer mode** in the app: a separate stream mix as its own device for OBS.

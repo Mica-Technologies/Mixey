@@ -28,6 +28,7 @@ import StopRounded from "@mui/icons-material/StopRounded";
 
 import ChannelStrip from "./components/ChannelStrip";
 import SetupDialog from "./components/SetupDialog";
+import EffectsDialog from "./components/EffectsDialog";
 import {
   api,
   CHANNELS,
@@ -80,6 +81,10 @@ export default function App() {
   const [summary, setSummary] = useState<SessionSummary | null>(null);
   const [status, setStatus] = useState<Status | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
+  // `?effects=<channel>` opens a channel's effects at start (used for preview screenshots).
+  const [effectsFor, setEffectsFor] = useState<ChannelName | null>(
+    () => (new URLSearchParams(window.location.search).get("effects") as ChannelName | null) ?? null,
+  );
   const [error, setError] = useState<string | null>(null);
   const [view, setView] = useState<"personal" | "stream">("personal");
   const [styles, setStyles] = useState<VoiceStyleInfo[]>([]);
@@ -324,7 +329,8 @@ export default function App() {
                       muted={channel?.muted ?? false}
                       onMute={(m) => api.setMute(ch, m).catch(report)}
                       peak={channel?.peak ?? 0}
-                      effects={input?.effects ?? []}
+                      effects={channel?.effects ?? input?.effects ?? []}
+                      onEffects={() => setEffectsFor(ch)}
                     />
                   );
                 })}
@@ -347,6 +353,12 @@ export default function App() {
           setConfig(cfg);
           setSummary(await api.summary().catch(() => null));
         }}
+      />
+
+      <EffectsDialog
+        channel={effectsFor}
+        title={effectsFor ? TITLES[effectsFor] : ""}
+        onClose={() => setEffectsFor(null)}
       />
 
       <Snackbar

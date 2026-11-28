@@ -91,6 +91,17 @@ cargo run --release -p mixey-daemon -- run --config sessions/my-session.toml --m
   outside Tauri, `mock.ts` stands in (open `http://127.0.0.1:1420/?demo` after `pnpm -C ui dev`
   to see a running session). Theme in `theme.ts` follows the Mica design guidelines with
   Mixey's own violet/teal palette.
+- Every channel's chain always has an EQ (empty = no-op); the mic always has a gate, voice
+  changer and compressor (off until enabled). `ChannelControls` (from `build_chain`) holds the
+  live handles; `RunningSession::controls(channel)` exposes them and `Status` reports
+  `active_effects()` per channel.
+- Every UI edit is applied live and saved into the session file: volumes, sends, mutes,
+  balance, and per-channel effect overrides under `[channels.<name>]` (same format as a preset
+  section, layered over the preset by `SessionConfig::channel_effects`). Preset files are never
+  written.
+- The EQ curve is drawn by `ui/src/eq.ts`, a TypeScript copy of the RBJ formulas in
+  `mixey-dsp/src/biquad.rs`; keep them in step. `?effects=<channel>&tab=<n>` opens the effects
+  dialog at start, for preview screenshots.
 - Fader semantics: game/chat/media/aux faders edit the channel's send in the mix being viewed
   (Personal or Stream); the mic fader edits the mic channel's own level.
 - `cargo build -p mixey-app` needs `ui/dist` (run `pnpm -C ui build` first); CI does this and

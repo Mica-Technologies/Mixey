@@ -1,6 +1,7 @@
 // Typed wrappers around the commands in src-tauri/src/main.rs.
 import { invoke as tauriInvoke, isTauri } from "@tauri-apps/api/core";
 import { mockInvoke } from "./mock";
+import type { EqSettings } from "./eq";
 
 // Outside Tauri (a plain browser), use the stand-in backend so the UI can be previewed.
 const invoke: typeof mockInvoke = isTauri() ? tauriInvoke : mockInvoke;
@@ -92,6 +93,43 @@ export interface ChannelStatus {
   muted: boolean;
   peak: number;
   correction_ppm: number | null;
+  /** Effects that currently change the sound, in chain order. */
+  effects: string[];
+}
+
+export interface GateSettings {
+  enabled: boolean;
+  threshold_db: number;
+  hysteresis_db: number;
+  attack_ms: number;
+  hold_ms: number;
+  release_ms: number;
+  range_db: number;
+}
+
+export interface CompressorSettings {
+  enabled: boolean;
+  threshold_db: number;
+  ratio: number;
+  knee_db: number;
+  attack_ms: number;
+  release_ms: number;
+  makeup_db: number;
+}
+
+/** A channel's editable effects, as running. */
+export interface ChannelEffects {
+  channel: ChannelName;
+  denoise: boolean;
+  eq: EqSettings;
+  gate: GateSettings | null;
+  compressor: CompressorSettings | null;
+  limiter: boolean;
+}
+
+export interface EqImport {
+  eq: EqSettings;
+  warnings: string[];
 }
 
 export interface MixStatus {
@@ -144,6 +182,12 @@ export const api = {
   setVoiceSettings: (settings: VoiceSettings) =>
     invoke<VoiceSettings>("set_voice_settings", { settings }),
   voiceStyles: () => invoke<VoiceStyleInfo[]>("voice_styles"),
+  channelEffects: (channel: ChannelName) => invoke<ChannelEffects>("channel_effects", { channel }),
+  setEq: (channel: ChannelName, eq: EqSettings) => invoke<void>("set_eq", { channel, eq }),
+  setGate: (channel: ChannelName, gate: GateSettings) => invoke<void>("set_gate", { channel, gate }),
+  setCompressor: (channel: ChannelName, compressor: CompressorSettings) =>
+    invoke<void>("set_compressor", { channel, compressor }),
+  importEqText: (text: string) => invoke<EqImport>("import_eq_text", { text }),
 };
 
 /** Linear gain to dB text. */

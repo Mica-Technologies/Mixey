@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use mixey_host::{DeviceInfo, Direction, find_device};
+use mixey_presets::ChannelPreset;
 use serde::{Deserialize, Serialize};
 
 /// Channel names, in the order of `EngineConfig::sonar_layout`.
@@ -53,6 +54,51 @@ pub struct SessionConfig {
     /// Start with every mix muted (for testing: meters still show the inputs).
     #[serde(default)]
     pub muted: bool,
+    /// Mix name -> channel name -> level of that channel in that mix (the routing matrix).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sends: BTreeMap<String, BTreeMap<String, f32>>,
+    /// Channels that start muted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mute: Vec<String>,
+    /// Channel name -> effect sections that replace the preset's (the app saves edits here, so
+    /// preset files are never changed). Same format as a preset's `[channels.<name>]`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub channels: BTreeMap<String, ChannelPreset>,
+}
+
+impl SessionConfig {
+    /// The effects for one channel: the preset's section, with any session overrides on top.
+    pub fn channel_effects(
+        &self,
+        preset: Option<&mixey_presets::Preset>,
+        name: &str,
+    ) -> ChannelPreset {
+        let mut settings = preset
+            .and_then(|p| p.channel(name))
+            .cloned()
+            .unwrap_or_default();
+        if let Some(over) = self.channels.get(name) {
+            if over.denoise != mixey_presets::DenoiseChoice::Off {
+                settings.denoise = over.denoise;
+            }
+            if over.gate.is_some() {
+                settings.gate = over.gate;
+            }
+            if over.voice.is_some() {
+                settings.voice = over.voice.clone();
+            }
+            if over.eq.is_some() {
+                settings.eq = over.eq.clone();
+            }
+            if over.compressor.is_some() {
+                settings.compressor = over.compressor;
+            }
+            if over.limiter_ceiling_db.is_some() {
+                settings.limiter_ceiling_db = over.limiter_ceiling_db;
+            }
+        }
+        settings
+    }
 }
 
 impl SessionConfig {
@@ -148,9 +194,15 @@ pub fn plan(config: &SessionConfig, devices: &[DeviceInfo]) -> Result<SessionPla
         .volume
         .keys()
         .chain(config.eq.keys())
+        .chain(config.channels.keys())
         .chain(config.denoise.iter())
+        .chain(config.mute.iter())
+        .chain(config.sends.values().flat_map(|m| m.keys()))
     {
         channel_index(name)?;
+    }
+    for mix in config.sends.keys() {
+        mix_index(mix)?;
     }
 
     let mut inputs = Vec::new();
@@ -368,6 +420,49 @@ mod tests {
         let text = toml::to_string(&c).unwrap();
         let back: SessionConfig = toml::from_str(&text).unwrap();
         assert_eq!(back, c, "{text}");
+    }
+
+    #[test]
+    fn edits_override_the_preset_and_survive_a_reload() {
+        let preset = mixey_presets::Preset::from_toml(
+            "[channels.mic]\ndenoise = \"rnnoise\"\n[channels.mic.gate]\nthreshold_db = -50.0\n[channels.mic.eq]\npreamp_db = -3.0",
+        )
+        .unwrap();
+        let mut c = config(&[("mic", "default")], &[("personal", "Headphones")]);
+        let edited_gate = mixey_dsp::GateSettings {
+            threshold_db: -35.0,
+            ..mixey_dsp::GateSettings::default()
+        };
+        c.channels.insert(
+            "mic".into(),
+            ChannelPreset {
+                gate: Some(edited_gate),
+                ..ChannelPreset::default()
+            },
+        );
+        c.sends
+            .entry("stream".into())
+            .or_default()
+            .insert("game".into(), 0.5);
+        c.mute.push("chat".into());
+
+        let effects = c.channel_effects(Some(&preset), "mic");
+        assert_eq!(effects.gate, Some(edited_gate), "the edit wins");
+        assert_eq!(
+            effects.eq.unwrap().preamp_db,
+            -3.0,
+            "untouched sections come from the preset"
+        );
+        assert_eq!(effects.denoise, mixey_presets::DenoiseChoice::Rnnoise);
+
+        let back: SessionConfig = toml::from_str(&toml::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back, c);
+        assert!(plan(&c, &devices()).is_ok());
+        c.sends.entry("monitor".into()).or_default();
+        assert!(
+            plan(&c, &devices()).is_err(),
+            "unknown mix names are rejected"
+        );
     }
 
     #[test]
