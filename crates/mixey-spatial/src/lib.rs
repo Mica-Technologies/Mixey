@@ -20,8 +20,6 @@ use head::{Ear, EarPath, MAX_DELAY, rear_lowpass_coeff};
 
 /// Channels a capture may have; any beyond are ignored.
 pub const MAX_CHANNELS: usize = 16;
-/// Overall level of the virtual speakers, so a full mix lands near its stereo level.
-const WET_GAIN: f32 = 0.6;
 /// Level of channels without a direction (LFE, unknown) in each ear.
 const UNDIRECTED_GAIN: f32 = 0.5;
 const SQRT_HALF: f32 = std::f32::consts::FRAC_1_SQRT_2;
@@ -159,6 +157,11 @@ pub struct Spatializer {
     room_lp: [f32; 2],
     room_lp_coeff: f32,
     rear_coeff: f32,
+    /// Level normalisation for the layout, so uncorrelated audio on every channel keeps about
+    /// the level of one channel (surround on), and the fold does the same (surround off; stereo
+    /// is left exactly as it is).
+    wet_norm: f32,
+    dry_norm: f32,
     mix: Smoothed,
     room_gain: Smoothed,
 }
@@ -186,6 +189,8 @@ impl Spatializer {
             room_lp: [0.0; 2],
             room_lp_coeff: (-2.0 * std::f32::consts::PI * ROOM_LOWPASS_HZ / sr).exp(),
             rear_coeff: rear_lowpass_coeff(sr),
+            wet_norm: 1.0,
+            dry_norm: 1.0,
             mix: Smoothed::new(if settings.enabled { 1.0 } else { 0.0 }, 20.0, sr),
             room_gain: Smoothed::new(settings.room.clamp(0.0, 1.0), 20.0, sr),
         };
@@ -259,6 +264,28 @@ impl Downmix for Spatializer {
         }
         self.room_line.fill(0.0);
         self.room_lp = [0.0; 2];
+
+        let mut wet = [0.0f32; 2];
+        let mut dry = [0.0f32; 2];
+        for speaker in &self.speakers[..self.channels] {
+            dry[0] += speaker.dry.0 * speaker.dry.0;
+            dry[1] += speaker.dry.1 * speaker.dry.1;
+            let g2 = speaker.gain * speaker.gain;
+            if speaker.directed {
+                for (ear, w) in wet.iter_mut().enumerate() {
+                    *w += g2 * speaker.ears[ear].energy(self.rear_coeff);
+                }
+            } else {
+                wet[0] += g2;
+                wet[1] += g2;
+            }
+        }
+        let norm = |e: [f32; 2]| {
+            let e = e[0].max(e[1]);
+            if e > 0.0 { e.sqrt().recip() } else { 1.0 }
+        };
+        self.wet_norm = norm(wet);
+        self.dry_norm = if self.channels > 2 { norm(dry) } else { 1.0 };
     }
 
     fn process(&mut self, input: &[f32], out: &mut [f32]) {
@@ -324,8 +351,9 @@ impl Downmix for Spatializer {
             }
             self.room_pos = (self.room_pos + 1) % ROOM_LINE;
 
-            o[0] = dry[0] + (wet[0] * WET_GAIN - dry[0]) * mix;
-            o[1] = dry[1] + (wet[1] * WET_GAIN - dry[1]) * mix;
+            let (wn, dn) = (self.wet_norm, self.dry_norm);
+            o[0] = dry[0] * dn + (wet[0] * wn - dry[0] * dn) * mix;
+            o[1] = dry[1] * dn + (wet[1] * wn - dry[1] * dn) * mix;
         }
     }
 }
@@ -429,8 +457,58 @@ mod tests {
         let frame = [1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0];
         let mut out = [0.0; 2];
         s.process(&frame, &mut out);
-        assert!((out[0] - (1.0 + 2.0 * SQRT_HALF)).abs() < 1e-6);
-        assert!((out[1] - SQRT_HALF).abs() < 1e-6);
+        // ITU gains, scaled so each ear's gains have unit power (1 + 3 x 0.5 = 2.5).
+        let norm = 2.5f32.sqrt().recip();
+        assert!((out[0] - (1.0 + 2.0 * SQRT_HALF) * norm).abs() < 1e-6);
+        assert!((out[1] - SQRT_HALF * norm).abs() < 1e-6);
+    }
+
+    /// Level of `layout`-channel noise through the spatializer, relative to one channel, in dB
+    /// (loudest ear). `correlated`: the same noise on every channel.
+    fn surround_level_db(enabled: bool, correlated: bool) -> f32 {
+        let frames = 48_000;
+        let n = SURROUND_71.len();
+        let mut seed = 7u32;
+        let mut noise = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1 << 24) as f32 - 0.5
+        };
+        let mut input = vec![0.0; frames * n];
+        for frame in input.chunks_exact_mut(n) {
+            let shared = noise();
+            for x in frame {
+                *x = if correlated { shared } else { noise() };
+            }
+        }
+        let (mut s, _) = Spatializer::new(SpatialSettings { enabled, room: 0.0 }, SR);
+        s.configure(&SURROUND_71);
+        let mut out = vec![0.0; frames * 2];
+        s.process(&input, &mut out);
+        let one: f32 = input.iter().step_by(n).skip(4800).map(|v| v * v).sum();
+        let ear = |e: usize| -> f32 {
+            out.iter()
+                .skip(e)
+                .step_by(2)
+                .skip(4800)
+                .map(|v| v * v)
+                .sum()
+        };
+        10.0 * (ear(0).max(ear(1)) / one).log10()
+    }
+
+    #[test]
+    fn surround_keeps_its_level_on_and_off() {
+        for enabled in [false, true] {
+            let spread = surround_level_db(enabled, false);
+            assert!(
+                spread.abs() < 2.0,
+                "enabled {enabled}: uncorrelated {spread:.1} dB"
+            );
+            // The worst case, every channel identical, still stays well short of +10 dB.
+            let same = surround_level_db(enabled, true);
+            assert!(same < 7.0, "enabled {enabled}: correlated {same:.1} dB");
+            println!("enabled {enabled}: uncorrelated {spread:.1} dB, correlated {same:.1} dB");
+        }
     }
 
     #[test]
@@ -439,7 +517,7 @@ mod tests {
         let (roomy, _) = impulse(&SURROUND_71, 2, 1.0);
         let late = |x: &[f32]| energy(&x[300..2000]);
         assert!(late(&dry) < 1e-8);
-        assert!(late(&roomy) > 0.01);
+        assert!(late(&roomy) > 0.02 * energy(&roomy));
     }
 
     #[test]

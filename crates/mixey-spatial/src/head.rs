@@ -23,7 +23,8 @@ const EAR_AZIMUTH: f32 = 100.0 * PI / 180.0;
 const ALPHA_MIN: f32 = 0.1;
 const THETA_MIN: f32 = 150.0 * PI / 180.0;
 /// Pinna echoes: reflection gain, and delay = A cos(az/2) sin(D 90°) + B samples at 44.1 kHz
-/// (elevation zero).
+/// (elevation zero). The values are the ones commonly reproduced from the paper's table (D is a
+/// per-listener fit there); they were not re-checked against the original for this code.
 const PINNA_RHO: [f32; 5] = [0.5, -1.0, 0.5, -0.25, 0.25];
 const PINNA_A: [f32; 5] = [1.0, 5.0, 5.0, 5.0, 5.0];
 const PINNA_B: [f32; 5] = [2.0, 4.0, 7.0, 11.0, 13.0];
@@ -107,6 +108,41 @@ impl EarPath {
             a1,
             rear_cut: behind * REAR_CUT,
         }
+    }
+}
+
+impl EarPath {
+    /// Energy of this ear's impulse response (direct sound, echoes, shadow and rear cut), for
+    /// level normalisation. Allocation-free; runs the same filters as the spatializer.
+    pub fn energy(&self, rear_coeff: f32) -> f32 {
+        const LEN: usize = 512;
+        let mut energy = 0.0;
+        let (mut x1, mut y1, mut lp) = (0.0f32, 0.0f32, 0.0f32);
+        for n in 0..LEN {
+            // The input is a unit impulse at n = 0, so reading it `delay` samples back is a
+            // linearly interpolated tap.
+            let tap = |delay: f32| {
+                let whole = delay.max(0.0) as usize;
+                let frac = delay.max(0.0) - whole as f32;
+                if n == whole {
+                    1.0 - frac
+                } else if n == whole + 1 {
+                    frac
+                } else {
+                    0.0
+                }
+            };
+            let mut s = tap(self.delay);
+            for &(extra, gain) in &self.echoes {
+                s += gain * tap(self.delay + extra);
+            }
+            let y = self.b0 * s + self.b1 * x1 - self.a1 * y1;
+            (x1, y1) = (s, y);
+            lp = y + (lp - y) * rear_coeff;
+            let shaped = y - self.rear_cut * (y - lp);
+            energy += shaped * shaped;
+        }
+        energy
     }
 }
 

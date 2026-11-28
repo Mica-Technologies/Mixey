@@ -539,7 +539,7 @@ function SurroundCard({
         />
       </Stack>
       <Typography variant="body2" color="text.secondary">
-        Places the sound on speakers around you, so footsteps behind you sound behind you.
+        Places each channel on a virtual speaker around you, to help you hear where sounds come from.
       </Typography>
       {spatial.enabled && (
         <>
@@ -550,8 +550,9 @@ function SurroundCard({
           ) : sourceChannels === 2 ? (
             <Alert severity="info" sx={{ mt: 1 }}>
               This source is stereo, so you hear its left and right as two speakers in front of you.
-              For real 7.1, set the cable to 7.1 in Windows (Sound settings, More sound settings,
-              Playback, the cable, Configure, 7.1 Surround), and pick 7.1 in the game.
+              {navigator.userAgent.includes("Windows")
+                ? " For real 7.1, set the cable to 7.1 in Windows (Sound settings, More sound settings, Playback, the cable, Configure, 7.1 Surround), and pick 7.1 in the game."
+                : " On Linux, Mixey takes stereo from PipeWire for now."}
             </Alert>
           ) : null}
           <Box sx={{ mt: 1, maxWidth: 360 }}>

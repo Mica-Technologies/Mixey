@@ -343,8 +343,8 @@ shelves), and can be switched off with `enabled = false`.
 ## Headphone surround
 
 Turn on **Headphone surround** in a channel's effects (Game is the usual one). Each channel of
-the source becomes a virtual speaker around you: front left and right, centre, sides and backs.
-Footsteps behind you sound behind you, in any headset.
+the source becomes a virtual speaker around you: front left and right, centre, sides and backs,
+in any headset.
 
 **For real 7.1 from a game** the cable it plays to must carry 7.1:
 
@@ -354,12 +354,16 @@ Footsteps behind you sound behind you, in any headset.
 
 Mixey then opens the cable in 7.1 instead of letting Windows fold it to stereo; the effects dialog
 says "Receiving 7.1 sound". With a stereo source, you hear its left and right as two speakers in
-front of you, which is still more natural on headphones than plain stereo.
+front of you.
 
-How it works: a parametric head model (Brown and Duda's structural model: a spherical head for
-timing and level between the ears, head shadow, pinna reflections for front and back), a gentle
+How it works: a parametric head model after Brown and Duda's structural model (a spherical head
+for timing and level between the ears, head shadow, and pinna reflections that differ front to
+back, with the constants commonly reproduced from their paper), a gentle
 treble cut behind you, and a few early room reflections (the **Room** slider). It uses no
-measured data, adds no delay, and costs about 1.3% of one core for full 7.1. On Linux, Mixey
+measured data, adds no delay, and costs about 1.3% of one core for full 7.1. Levels are
+normalised for the layout, so switching it on or off keeps the loudness about the same. A
+parametric head is a compromise: front/back placement is weaker than with measured responses,
+which may come later as an option. On Linux, Mixey
 currently takes stereo from PipeWire, so surround places two front speakers there.
 
 In a session file:
