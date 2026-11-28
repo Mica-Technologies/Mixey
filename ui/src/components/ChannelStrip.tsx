@@ -62,7 +62,7 @@ export default function ChannelStrip(props: ChannelStripProps) {
           {title}
         </Typography>
       </Stack>
-      <Tooltip title={device ?? "No device; set one up in Devices"}>
+      <Tooltip describeChild title={device ?? "No device; set one up in Devices"}>
         <Typography
           variant="caption"
           color="text.secondary"

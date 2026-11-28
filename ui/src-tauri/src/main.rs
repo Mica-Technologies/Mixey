@@ -458,6 +458,77 @@ fn set_compressor(
     })
 }
 
+/// A file name for a preset: lowercase letters, digits and dashes.
+fn preset_file_name(name: &str) -> String {
+    let mut slug = String::new();
+    for c in name.trim().chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c.to_ascii_lowercase());
+        } else if !slug.ends_with('-') && !slug.is_empty() {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_end_matches('-');
+    if slug.is_empty() {
+        "preset.toml".to_owned()
+    } else {
+        format!("{slug}.toml")
+    }
+}
+
+/// Saves the effects running on every channel as a preset in the user's presets folder.
+#[tauri::command(async)]
+fn save_preset(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+) -> CommandResult<PresetInfo> {
+    let name = name.trim().to_owned();
+    if name.is_empty() {
+        return Err("give the preset a name".into());
+    }
+    let preset = with_session(&state, |s| {
+        let mut preset = Preset {
+            name: Some(name.clone()),
+            ..Preset::default()
+        };
+        for (index, channel) in CHANNELS.iter().enumerate() {
+            let Some(c) = s.controls(index) else { continue };
+            let eq = c.eq.settings();
+            let section = mixey_presets::ChannelPreset {
+                denoise: if c.denoise {
+                    mixey_presets::DenoiseChoice::Rnnoise
+                } else {
+                    mixey_presets::DenoiseChoice::Off
+                },
+                gate: c.gate.as_ref().map(|g| g.settings()).filter(|g| g.enabled),
+                voice: c
+                    .voice
+                    .as_ref()
+                    .map(|v| v.settings())
+                    .filter(|v| v.enabled)
+                    .map(|v| voice_spec(&v)),
+                eq: (!eq.bands.is_empty() || eq.preamp_db != 0.0).then_some(eq),
+                compressor: c
+                    .compressor
+                    .as_ref()
+                    .map(|k| k.settings())
+                    .filter(|k| k.enabled),
+                limiter_ceiling_db: c.limiter.then_some(-1.0),
+            };
+            if section != mixey_presets::ChannelPreset::default() {
+                preset.channels.insert((*channel).to_owned(), section);
+            }
+        }
+        Ok(preset)
+    })?;
+    let dir = app.path().app_config_dir().map_err(text)?.join("presets");
+    std::fs::create_dir_all(&dir).map_err(text)?;
+    let path = dir.join(preset_file_name(&name));
+    preset.save(&path).map_err(text)?;
+    Ok(PresetInfo { name, path })
+}
+
 /// Reads an Equalizer APO / AutoEQ file chosen by the user. Returns the EQ and what was skipped.
 #[derive(Serialize)]
 struct EqImport {
@@ -551,7 +622,20 @@ fn main() {
             set_gate,
             set_compressor,
             import_eq_text,
+            save_preset,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Mixey");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::preset_file_name;
+
+    #[test]
+    fn preset_names_become_safe_file_names() {
+        assert_eq!(preset_file_name("My Mic: Night!"), "my-mic-night.toml");
+        assert_eq!(preset_file_name("  ../../evil  "), "evil.toml");
+        assert_eq!(preset_file_name("???"), "preset.toml");
+    }
 }

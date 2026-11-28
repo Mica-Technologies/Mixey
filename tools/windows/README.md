@@ -2,10 +2,14 @@
 
 Small PowerShell scripts for checking the desktop app without a person at the mouse.
 
+> These open a real window that takes focus. On a machine someone is using (for example while
+> they play a game), ask before running them.
+
 | Script | What it does |
 |---|---|
 | `capture-window.ps1 -ProcessId <pid> -OutFile <png>` | Screenshots a process's main window, including WebView2 content. |
 | `click-button.ps1 -ProcessId <pid> -Name <label>` | Presses a button (or clickable chip) by its accessible name, through UI Automation. |
+| `set-text.ps1 -ProcessId <pid> -Label <label> -Text <text>` | Types into a text field found by its label. |
 
 Typical check of the app's real audio path, without making any sound:
 

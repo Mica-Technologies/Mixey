@@ -21,7 +21,8 @@ mixey-presets.workspace = true
 mixey-session.workspace = true
 mixey-voice = { workspace = true, features = ["serde"] }
 serde = { version = "1.0.229", features = ["derive"] }
-tauri = { version = "2", features = ["tray-icon"] }
+# Keep in step with @tauri-apps/api in ui/package.json (same major.minor).
+tauri = { version = "~2.11", features = ["tray-icon"] }
 toml = "1.2.3"
 
 [target.'cfg(windows)'.dependencies]

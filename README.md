@@ -122,7 +122,8 @@ bands (bell, shelves, high/low pass, notch, band pass), the Sonar-style 10-band 
 **Import AutoEQ / Equalizer APO** for headphone corrections. The mic also has **Mic processing**:
 noise gate and compressor. Everything you change (levels, mutes, balance, voice, EQ, gate,
 compressor) applies immediately and is saved with your session; preset files are never
-modified.
+modified. **Save preset** stores the effects on every channel as a preset of your own, which then
+appears in the Devices dialog.
 
 ![Editing the mic's EQ](docs/images/eq.png)
 
@@ -133,7 +134,8 @@ as Rust):
 cargo install tauri-cli --version "^2"   # once
 cd ui
 pnpm install
-cargo tauri dev                          # or: cargo tauri build, for an optimised app
+cargo tauri dev                          # run from source
+cargo tauri build --bundles nsis         # Windows installer in target/release/bundle/nsis/
 ```
 
 ## Getting started from the command line (Windows)

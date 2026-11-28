@@ -37,7 +37,7 @@
     "shortDescription": "Open-source audio mixer",
     "longDescription": "Mixey splits your audio into channels, balances game against chat, cleans up your mic and changes your voice, on any headset.",
     "copyright": "GPL-3.0-or-later",
-    "category": "AudioVideo",
+    "category": "Music",
     "resources": {
       "../../presets/": "presets/"
     }

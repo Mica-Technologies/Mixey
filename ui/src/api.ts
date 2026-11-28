@@ -188,6 +188,7 @@ export const api = {
   setCompressor: (channel: ChannelName, compressor: CompressorSettings) =>
     invoke<void>("set_compressor", { channel, compressor }),
   importEqText: (text: string) => invoke<EqImport>("import_eq_text", { text }),
+  savePreset: (name: string) => invoke<PresetInfo>("save_preset", { name }),
 };
 
 /** Linear gain to dB text. */

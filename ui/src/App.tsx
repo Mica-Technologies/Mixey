@@ -29,6 +29,8 @@ import StopRounded from "@mui/icons-material/StopRounded";
 import ChannelStrip from "./components/ChannelStrip";
 import SetupDialog from "./components/SetupDialog";
 import EffectsDialog from "./components/EffectsDialog";
+import SavePresetDialog from "./components/SavePresetDialog";
+import BookmarkAddRounded from "@mui/icons-material/BookmarkAddRounded";
 import {
   api,
   CHANNELS,
@@ -81,6 +83,8 @@ export default function App() {
   const [summary, setSummary] = useState<SessionSummary | null>(null);
   const [status, setStatus] = useState<Status | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
+  const [saveOpen, setSaveOpen] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   // `?effects=<channel>` opens a channel's effects at start (used for preview screenshots).
   const [effectsFor, setEffectsFor] = useState<ChannelName | null>(
     () => (new URLSearchParams(window.location.search).get("effects") as ChannelName | null) ?? null,
@@ -193,6 +197,13 @@ export default function App() {
               >
                 Devices
               </Button>
+              {running && (
+                <Tooltip describeChild title="Save the effects on every channel as a preset">
+                  <Button variant="outlined" startIcon={<BookmarkAddRounded />} onClick={() => setSaveOpen(true)}>
+                    Save preset
+                  </Button>
+                </Tooltip>
+              )}
               {running ? (
                 <Button variant="contained" color="inherit" startIcon={<StopRounded />} onClick={stop}>
                   Stop
@@ -298,7 +309,7 @@ export default function App() {
                       );
                     })}
                     {activeVoice === "custom" && (
-                      <Tooltip title="Set by your preset; pick a style to replace it">
+                      <Tooltip describeChild title="Set by your preset; pick a style to replace it">
                         <Chip label="Custom" color="primary" />
                       </Tooltip>
                     )}
@@ -360,6 +371,26 @@ export default function App() {
         title={effectsFor ? TITLES[effectsFor] : ""}
         onClose={() => setEffectsFor(null)}
       />
+
+      <SavePresetDialog
+        open={saveOpen}
+        onClose={() => setSaveOpen(false)}
+        onSaved={(p) => {
+          setSaveOpen(false);
+          setNotice(`Saved preset "${p.name}". Pick it in Devices.`);
+        }}
+      />
+
+      <Snackbar
+        open={notice !== null}
+        autoHideDuration={5000}
+        onClose={() => setNotice(null)}
+        anchorOrigin={{ vertical: "bottom", horizontal: "center" }}
+      >
+        <Alert severity="success" variant="filled" onClose={() => setNotice(null)}>
+          {notice}
+        </Alert>
+      </Snackbar>
 
       <Snackbar
         open={error !== null}

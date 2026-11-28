@@ -230,6 +230,8 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
         return null;
       case "import_eq_text":
         return { eq: { preamp_db: -3, bands: [{ enabled: true, kind: "low_shelf", freq_hz: 105, q: 0.7, gain_db: 4 }] }, warnings: ["(preview: file contents not parsed)"] };
+      case "save_preset":
+        return { name: args.name, path: `user/${String(args.name).toLowerCase()}.toml` };
       case "voice_styles":
         return Object.entries(styles).map(([name, s]) => ({ name, settings: { ...neutralVoice(), enabled: true, ...s } }));
       default:

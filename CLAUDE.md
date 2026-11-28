@@ -106,7 +106,12 @@ cargo run --release -p mixey-daemon -- run --config sessions/my-session.toml --m
   (Personal or Stream); the mic fader edits the mic channel's own level.
 - `cargo build -p mixey-app` needs `ui/dist` (run `pnpm -C ui build` first); CI does this and
   installs WebKitGTK and appindicator on Linux.
-- Test the real app without sound using `tools/windows/` (UI Automation click + window capture)
+- **Do not launch the app (or any visible window) on the dev PC without asking first**: the
+  person often has a game open and the window steals focus. Default to unit tests, `cargo
+  clippy`, `pnpm -C ui typecheck`, and headless Edge screenshots of the mock preview.
+- `@tauri-apps/api` (npm) and the `tauri` crate must share major.minor (`cargo tauri build`
+  refuses otherwise); both are pinned to 2.11.
+- With permission, test the real app without sound using `tools/windows/` (UI Automation click + window capture)
   and a session with `muted = true`; see `tools/windows/README.md`. README screenshots must come
   from the mock preview, never the real app (it shows the machine's device names).
 
