@@ -78,6 +78,27 @@ cargo run --release -p mixey-daemon -- run --config sessions/my-session.toml --m
     compressor → limiter. The mic always gets a (switched-off) voice stage, so `voice <style>`
     works live.
 
+## Desktop app (`ui/`)
+
+- Tauri 2 shell in `ui/src-tauri` (crate `mixey-app`, a workspace member) runs the engine
+  in-process through `mixey-session`: `AppState { session: Mutex<Option<RunningSession>> }`,
+  typed commands (`start`, `status`, `set_volume`, `set_send`, `set_voice`, ...). Commands are
+  `#[tauri::command(async)]` so they run on worker threads: the main thread is WebView2's STA
+  and must never call `CoInitializeEx(MTA)`.
+- Closing the window hides it to the tray; the tray menu's "Quit Mixey" stops audio and exits.
+  The last started session is saved to `%APPDATA%\com.micatechnologies.mixey\session.toml`.
+- Front end: React 19 + MUI 9 + Vite 8 + TypeScript 7 in `ui/src`. Typed wrappers in `api.ts`;
+  outside Tauri, `mock.ts` stands in (open `http://127.0.0.1:1420/?demo` after `pnpm -C ui dev`
+  to see a running session). Theme in `theme.ts` follows the Mica design guidelines with
+  Mixey's own violet/teal palette.
+- Fader semantics: game/chat/media/aux faders edit the channel's send in the mix being viewed
+  (Personal or Stream); the mic fader edits the mic channel's own level.
+- `cargo build -p mixey-app` needs `ui/dist` (run `pnpm -C ui build` first); CI does this and
+  installs WebKitGTK and appindicator on Linux.
+- Test the real app without sound using `tools/windows/` (UI Automation click + window capture)
+  and a session with `muted = true`; see `tools/windows/README.md`. README screenshots must come
+  from the mock preview, never the real app (it shows the machine's device names).
+
 ## Conventions & gotchas
 
 - **Real-time rules:** nothing reached from `Engine::process`, `Processor::process` or a host

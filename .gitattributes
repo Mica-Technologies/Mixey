@@ -21,3 +21,4 @@ gradlew text eol=lf
 *.woff2 binary
 *.wav binary
 *.sofa binary
+*.icns binary

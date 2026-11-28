@@ -1,0 +1,27 @@
+[package]
+name = "mixey-app"
+description = "The Mixey desktop app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "mixey-app"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow = "1.0.105"
+mixey-host.workspace = true
+mixey-presets.workspace = true
+mixey-session.workspace = true
+mixey-voice = { workspace = true, features = ["serde"] }
+serde = { version = "1.0.229", features = ["derive"] }
+tauri = { version = "2", features = ["tray-icon"] }
+toml = "1.2.3"
+
+[target.'cfg(windows)'.dependencies]
+mixey-host-win.workspace = true

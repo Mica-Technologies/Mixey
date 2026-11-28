@@ -11,6 +11,7 @@ members = [
     "crates/mixey-voice",
     "crates/mixey-session",
     "crates/mixey-daemon",
+    "ui/src-tauri",
 ]
 
 [workspace.package]

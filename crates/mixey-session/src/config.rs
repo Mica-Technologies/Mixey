@@ -21,14 +21,14 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use mixey_host::{DeviceInfo, Direction, find_device};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Channel names, in the order of `EngineConfig::sonar_layout`.
 pub const CHANNELS: [&str; 5] = ["game", "chat", "media", "aux", "mic"];
 /// Mix names, in the order of `EngineConfig::sonar_layout`.
 pub const MIXES: [&str; 3] = ["personal", "stream", "mic"];
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionConfig {
     /// Mixey preset with per-channel effects.
@@ -353,6 +353,21 @@ mod tests {
         .unwrap();
         assert_eq!(plan.master.mix, 2);
         assert!(plan.secondary.is_empty());
+    }
+
+    #[test]
+    fn saves_and_reloads() {
+        let mut c = config(
+            &[("game", "CABLE Input"), ("mic", "default")],
+            &[("personal", "Headphones")],
+        );
+        c.preset = Some(PathBuf::from("presets/clean-mic.toml"));
+        c.volume.insert("game".into(), 0.8);
+        c.denoise.push("chat".into());
+        c.balance = Some(-0.25);
+        let text = toml::to_string(&c).unwrap();
+        let back: SessionConfig = toml::from_str(&text).unwrap();
+        assert_eq!(back, c, "{text}");
     }
 
     #[test]

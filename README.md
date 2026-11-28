@@ -8,8 +8,8 @@ Mixey is inspired by SteelSeries Sonar, but it is not tied to any brand of hardw
 asks you to sign in.
 
 > **Status: early development.** The audio engine, noise suppression, EQ, gate, compressor,
-> presets, multi-device sessions and a Windows command-line tool work today. The desktop app
-> (mixer window and tray icon) is not built yet. See the [Roadmap](#roadmap).
+> voice changer, multi-device sessions, a first version of the desktop app and a command-line
+> tool work on Windows. There is no installer yet. See the [Roadmap](#roadmap).
 
 ---
 
@@ -62,7 +62,7 @@ Mixey aims to give you the same everyday tools:
 | Several devices at once | Every channel from its own device, every mix to its own device, clocks kept in sync | Done (`mixey run`) |
 | Loopback inputs | Any playback device (such as a cable's input side) can feed a channel | Done; awaiting a live signal check with a cable |
 | Streamer mode | A separate mix for your stream, independent of what you hear | Works in session files; no UI yet |
-| Desktop app | Mixer window with channel strips, meters, EQ curve; tray icon | Planned |
+| Desktop app | Mixer window: channel strips, meters, mix slider, voice picker, device setup; keeps running in the tray | First version (no EQ editor or installer yet) |
 | Voice changer | Deeper or higher voice that still sounds human, chipmunk, monster, robot, radio, echo; switch live | Done (command line) |
 | Better noise suppression | DeepFilterNet, for keyboard clicks and voices in the background | Planned |
 | Linux (PipeWire) | Mixey's own virtual devices with no driver needed | Planned |
@@ -106,7 +106,28 @@ works in two stages:
 
 On Linux none of this is needed: PipeWire lets a normal program create virtual devices.
 
-## Getting started (Windows)
+## The desktop app
+
+![The Mixey mixer window](docs/images/mixer.png)
+
+The app shows one strip per channel (fader, level meter, mute, active effects), the game/chat
+mix slider, and the voice changer. **Devices** picks which device feeds each channel, where each
+mix plays, and a preset; Mixey remembers the setup for next time. With a stream output set up,
+**Personal mix / Stream mix** switches which mix the faders edit, so your stream can hear a
+different balance than you do. Closing the window keeps Mixey running in the system tray;
+**Quit Mixey** in the tray menu stops it.
+
+Run it from source (needs [Node.js](https://nodejs.org) 24 and [pnpm](https://pnpm.io) as well
+as Rust):
+
+```powershell
+cargo install tauri-cli --version "^2"   # once
+cd ui
+pnpm install
+cargo tauri dev                          # or: cargo tauri build, for an optimised app
+```
+
+## Getting started from the command line (Windows)
 
 > There is no installer yet. You need [Rust](https://rustup.rs) to build Mixey (see
 > [Building from source](#building-from-source)). Commands below assume you are in the repository
@@ -373,8 +394,8 @@ presets are already platform-independent and are tested on Linux in CI.
 2. **Everyday Windows use:** done: several channels and outputs at once, loopback inputs,
    clock-drift correction, session files, live commands. Next: per-app routing from Mixey
    itself, lower latency.
-3. **Background service and desktop app:** a headless `mixey` service plus a mixer window and tray
-   icon (Tauri, Material design), with channel strips, meters, an EQ curve editor and presets.
+3. **Desktop app:** first version done (Tauri, Material design: strips, meters, mix slider, voice
+   picker, device setup, tray). Next: EQ curve editor, preset editing, installer, start at login.
 4. **Voice changer:** done on the command line (pitch and formant shift, robot, radio, echo,
    live switching). Next: a push-to-talk-style hotkey and controls in the app.
 5. **Streamer mode** in the app: a separate stream mix as its own device for OBS.
@@ -423,7 +444,10 @@ cargo test --workspace         # runs the test suite
 | `crates/mixey-host` | Operating-system boundary: device and stream traits, cable detection, block pump |
 | `crates/mixey-host-win` | Windows audio (WASAPI shared mode, event-driven) |
 | `crates/mixey-host-pw` | Linux audio through PipeWire (planned) |
-| `crates/mixey-daemon` | The `mixey` program |
+| `crates/mixey-session` | Sessions as a library: device wiring, effect chains, a controllable running engine |
+| `crates/mixey-daemon` | The `mixey` command-line program |
+| `ui/` | The desktop app: React + MUI front end (`src/`) and the Tauri shell that runs the engine (`src-tauri/`) |
+| `tools/windows/` | Scripts for screenshotting and clicking through the app in tests |
 | `presets/` | Example presets |
 | `sessions/` | Example session file (your own sessions here are ignored by git) |
 

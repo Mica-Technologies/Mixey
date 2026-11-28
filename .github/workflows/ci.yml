@@ -19,6 +19,28 @@ jobs:
         os: [windows-latest, ubuntu-latest]
     steps:
       - uses: actions/checkout@v5
+
+      # The desktop app (Tauri) needs WebKitGTK and a tray library on Linux.
+      - name: Linux packages for the desktop app
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
+
+      # The app embeds the built web UI, so build it before any cargo step.
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+      - name: Build the web UI (type-checks too)
+        run: |
+          pnpm -C ui install --frozen-lockfile
+          pnpm -C ui build
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
