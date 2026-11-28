@@ -63,7 +63,7 @@ fn channel_settings(
         warnings.extend(eq_warnings);
     }
     if config.denoise.iter().any(|c| c.eq_ignore_ascii_case(name)) {
-        settings.denoise = DenoiseChoice::Rnnoise;
+        settings.denoise = Some(DenoiseChoice::Rnnoise);
     }
     Ok(settings)
 }

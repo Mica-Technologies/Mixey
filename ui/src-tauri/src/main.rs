@@ -397,7 +397,7 @@ fn channel_effects(state: State<'_, AppState>, channel: String) -> CommandResult
             .ok_or_else(|| format!("{channel} has no input in this session"))?;
         Ok(ChannelEffects {
             channel: CHANNELS[index].to_owned(),
-            denoise: c.denoise,
+            denoise: c.denoise.enabled(),
             eq: c.eq.settings(),
             gate: c.gate.as_ref().map(|g| g.settings()),
             compressor: c.compressor.as_ref().map(|g| g.settings()),
@@ -421,6 +421,30 @@ fn set_eq(
     })?;
     remember(&app, &state, |c| {
         c.channels.entry(channel).or_default().eq = Some(eq);
+    })
+}
+
+/// Switches noise suppression on a channel. An explicit "off" is saved too, so it overrides a
+/// preset that turns it on.
+#[tauri::command(async)]
+fn set_denoise(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    channel: String,
+    enabled: bool,
+) -> CommandResult<()> {
+    let index = channel_index(&channel).map_err(text)?;
+    with_session(&state, |s| {
+        let c = s.controls(index).ok_or("that channel has no input")?;
+        c.denoise.set_enabled(enabled);
+        Ok(())
+    })?;
+    remember(&app, &state, |c| {
+        c.channels.entry(channel).or_default().denoise = Some(if enabled {
+            mixey_presets::DenoiseChoice::Rnnoise
+        } else {
+            mixey_presets::DenoiseChoice::Off
+        });
     })
 }
 
@@ -579,11 +603,10 @@ fn save_preset(
             let Some(c) = s.controls(index) else { continue };
             let eq = c.eq.settings();
             let section = mixey_presets::ChannelPreset {
-                denoise: if c.denoise {
-                    mixey_presets::DenoiseChoice::Rnnoise
-                } else {
-                    mixey_presets::DenoiseChoice::Off
-                },
+                denoise: c
+                    .denoise
+                    .enabled()
+                    .then_some(mixey_presets::DenoiseChoice::Rnnoise),
                 gate: c.gate.as_ref().map(|g| g.settings()).filter(|g| g.enabled),
                 voice: c
                     .voice
@@ -829,6 +852,7 @@ fn main() {
             take_startup_error,
             apps,
             route_app,
+            set_denoise,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Mixey");

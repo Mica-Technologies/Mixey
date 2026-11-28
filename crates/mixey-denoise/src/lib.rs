@@ -4,6 +4,9 @@
 //! steady noise (fans, hum, hiss). A DeepFilterNet backend, better on keyboards and background
 //! voices, is planned behind the same [`mixey_core::Processor`] interface.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use mixey_core::{FRAME_CHANNELS, Processor};
 use nnnoiseless::DenoiseState;
 
@@ -24,10 +27,28 @@ pub enum ChannelMode {
     Stereo,
 }
 
-/// RNNoise as a channel effect. Adds exactly [`RNNOISE_FRAME`] frames of delay, whatever block
-/// size the engine uses.
+/// Switches a running [`Rnnoise`] on and off. Cheap to clone.
+#[derive(Clone, Debug)]
+pub struct DenoiseControl {
+    enabled: Arc<AtomicBool>,
+}
+
+impl DenoiseControl {
+    pub fn set_enabled(&self, enabled: bool) {
+        self.enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled.load(Ordering::Relaxed)
+    }
+}
+
+/// RNNoise as a channel effect. While on, it adds exactly [`RNNOISE_FRAME`] frames of delay,
+/// whatever block size the engine uses; while off it passes audio straight through.
 pub struct Rnnoise {
     mode: ChannelMode,
+    enabled: Arc<AtomicBool>,
+    was_enabled: bool,
     states: Vec<Box<DenoiseState<'static>>>,
     input: Vec<[f32; RNNOISE_FRAME]>,
     output: Vec<[f32; RNNOISE_FRAME]>,
@@ -36,19 +57,32 @@ pub struct Rnnoise {
 }
 
 impl Rnnoise {
+    /// An always-on denoiser.
     pub fn new(mode: ChannelMode) -> Self {
+        Self::with_control(mode, true).0
+    }
+
+    /// A denoiser that can be switched on and off while it runs.
+    pub fn with_control(mode: ChannelMode, enabled: bool) -> (Self, DenoiseControl) {
         let sides = match mode {
             ChannelMode::Mono => 1,
             ChannelMode::Stereo => 2,
         };
-        Self {
+        let enabled = Arc::new(AtomicBool::new(enabled));
+        let control = DenoiseControl {
+            enabled: Arc::clone(&enabled),
+        };
+        let denoiser = Self {
             mode,
+            was_enabled: enabled.load(Ordering::Relaxed),
+            enabled,
             states: (0..sides).map(|_| DenoiseState::new()).collect(),
             input: vec![[0.0; RNNOISE_FRAME]; sides],
             output: vec![[0.0; RNNOISE_FRAME]; sides],
             position: 0,
             voice_probability: 0.0,
-        }
+        };
+        (denoiser, control)
     }
 
     /// RNNoise's estimate (0..1) that the last 10 ms held speech. Useful for a voice gate.
@@ -59,6 +93,19 @@ impl Rnnoise {
 
 impl Processor for Rnnoise {
     fn process(&mut self, block: &mut [f32]) {
+        let enabled = self.enabled.load(Ordering::Relaxed);
+        if !enabled {
+            self.was_enabled = false;
+            return;
+        }
+        if !self.was_enabled {
+            // Switched back on: start from silence rather than replaying stale audio. (The model
+            // state is kept; recreating it would allocate on the audio thread.)
+            self.input.iter_mut().for_each(|b| b.fill(0.0));
+            self.output.iter_mut().for_each(|b| b.fill(0.0));
+            self.position = 0;
+            self.was_enabled = true;
+        }
         for frame in block.chunks_exact_mut(FRAME_CHANNELS) {
             let i = self.position;
             match self.mode {
@@ -93,7 +140,11 @@ impl Processor for Rnnoise {
     }
 
     fn latency_frames(&self) -> usize {
-        RNNOISE_FRAME
+        if self.enabled.load(Ordering::Relaxed) {
+            RNNOISE_FRAME
+        } else {
+            0
+        }
     }
 
     fn reset(&mut self) {
@@ -134,6 +185,29 @@ mod tests {
 
     fn rms(buf: &[f32]) -> f32 {
         (buf.iter().map(|s| s * s).sum::<f32>() / buf.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn switched_off_passes_audio_through_and_back_on_denoises() {
+        let (mut dn, control) = Rnnoise::with_control(ChannelMode::Mono, false);
+        assert_eq!(dn.latency_frames(), 0);
+        let original = noise(4_800, 0.05);
+        let mut block = original.clone();
+        dn.process(&mut block);
+        assert_eq!(block, original, "off = untouched");
+
+        control.set_enabled(true);
+        assert!(control.enabled());
+        assert_eq!(dn.latency_frames(), RNNOISE_FRAME);
+        let mut signal = noise(48_000 * 2, 0.05);
+        for b in signal.chunks_mut(480 * FRAME_CHANNELS) {
+            dn.process(b);
+        }
+        let half = 48_000 * FRAME_CHANNELS;
+        assert!(
+            rms(&signal[half..]) < rms(&noise(48_000, 0.05)) * 0.1,
+            "on = denoised"
+        );
     }
 
     #[test]

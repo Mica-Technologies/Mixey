@@ -197,6 +197,8 @@ export const api = {
   voiceStyles: () => invoke<VoiceStyleInfo[]>("voice_styles"),
   channelEffects: (channel: ChannelName) => invoke<ChannelEffects>("channel_effects", { channel }),
   setEq: (channel: ChannelName, eq: EqSettings) => invoke<void>("set_eq", { channel, eq }),
+  setDenoise: (channel: ChannelName, enabled: boolean) =>
+    invoke<void>("set_denoise", { channel, enabled }),
   setGate: (channel: ChannelName, gate: GateSettings) => invoke<void>("set_gate", { channel, gate }),
   setCompressor: (channel: ChannelName, compressor: CompressorSettings) =>
     invoke<void>("set_compressor", { channel, compressor }),

@@ -70,6 +70,7 @@ const state = {
   balance: 0,
   voice: neutralVoice(),
   eq: CH.map((): EqSettings => ({ preamp_db: 0, bands: [] })),
+  denoise: [false, false, false, false, true],
   gate: {
     enabled: true,
     threshold_db: -45,
@@ -101,7 +102,7 @@ state.eq[4] = {
 
 function liveEffects(i: number): string[] {
   const out: string[] = [];
-  if (i === 4) out.push("RNNoise");
+  if (state.denoise[i]) out.push("RNNoise");
   if (i === 4 && state.gate.enabled) out.push("gate");
   if (i === 4 && state.voice.enabled) out.push("voice");
   if (state.eq[i].bands.length || state.eq[i].preamp_db) out.push("EQ");
@@ -219,13 +220,16 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
         const i = ch(args.channel);
         return {
           channel: args.channel,
-          denoise: i === 4,
+          denoise: state.denoise[i],
           eq: state.eq[i],
           gate: i === 4 ? state.gate : null,
           compressor: i === 4 ? state.compressor : null,
           limiter: i === 4,
         };
       }
+      case "set_denoise":
+        state.denoise[ch(args.channel)] = args.enabled as boolean;
+        return null;
       case "set_eq":
         state.eq[ch(args.channel)] = args.eq as EqSettings;
         return null;

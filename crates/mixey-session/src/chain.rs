@@ -1,12 +1,12 @@
 //! Builds a channel's effect chain from preset settings, keeping a live control for each effect.
 
 use mixey_core::Processor;
-use mixey_denoise::{ChannelMode, Rnnoise};
+use mixey_denoise::{ChannelMode, DenoiseControl, Rnnoise};
 use mixey_dsp::{
     Compressor, CompressorControl, CompressorSettings, EqControl, Gate, GateControl, GateSettings,
     Limiter, ParametricEq,
 };
-use mixey_presets::{ChannelPreset, DenoiseChoice};
+use mixey_presets::ChannelPreset;
 use mixey_voice::{VoiceChanger, VoiceControl, VoiceSettings};
 
 /// A built effect, ready to be pushed into the engine.
@@ -17,8 +17,8 @@ pub struct Stage {
 /// Live handles to a channel's effects. Cheap to clone.
 #[derive(Clone)]
 pub struct ChannelControls {
-    /// RNNoise cannot be switched while running; this says whether the chain has it.
-    pub denoise: bool,
+    /// Noise suppression (every channel has it; off unless enabled).
+    pub denoise: DenoiseControl,
     /// Every channel has an EQ (an empty one passes audio untouched).
     pub eq: EqControl,
     /// Present on the mic, and on any channel whose preset has one.
@@ -32,7 +32,7 @@ impl ChannelControls {
     /// Names of the effects that currently change the sound, in chain order.
     pub fn active_effects(&self) -> Vec<String> {
         let mut out = Vec::new();
-        if self.denoise {
+        if self.denoise.enabled() {
             out.push("RNNoise".to_owned());
         }
         if self.gate.as_ref().is_some_and(|g| g.settings().enabled) {
@@ -77,18 +77,15 @@ impl Chain {
 /// (switched off unless the preset turns them on) so they can be set up live.
 pub fn build_chain(preset: &ChannelPreset, mic: bool, sample_rate: u32) -> Chain {
     let mut stages = Vec::new();
-    let denoise = preset.denoise == DenoiseChoice::Rnnoise;
-    if denoise {
-        let mode = if mic {
-            ChannelMode::Mono
-        } else {
-            ChannelMode::Stereo
-        };
-        stages.push(Stage {
-            processor: Box::new(Rnnoise::new(mode)),
-        });
-    }
-
+    let mode = if mic {
+        ChannelMode::Mono
+    } else {
+        ChannelMode::Stereo
+    };
+    let (rnnoise, denoise) = Rnnoise::with_control(mode, preset.denoise_on());
+    stages.push(Stage {
+        processor: Box::new(rnnoise),
+    });
     let gate = match (&preset.gate, mic) {
         (Some(settings), _) => Some(*settings),
         (None, true) => Some(GateSettings {
@@ -172,6 +169,9 @@ mod tests {
     fn every_channel_can_be_edited_live() {
         let game = build_chain(&ChannelPreset::default(), false, 48_000);
         assert!(game.labels().is_empty(), "nothing active yet");
+        game.controls.denoise.set_enabled(true);
+        assert_eq!(game.labels(), ["RNNoise"]);
+        game.controls.denoise.set_enabled(false);
         assert!(game.controls.gate.is_none() && game.controls.voice.is_none());
         game.controls
             .eq
@@ -193,7 +193,7 @@ mod tests {
     #[test]
     fn preset_effects_are_active_in_fixed_order() {
         let preset = ChannelPreset {
-            denoise: DenoiseChoice::Rnnoise,
+            denoise: Some(mixey_presets::DenoiseChoice::Rnnoise),
             gate: Some(GateSettings::default()),
             voice: Some(VoiceSpec {
                 style: Some(VoiceStyle::Deep),
@@ -209,5 +209,11 @@ mod tests {
             ["RNNoise", "gate", "voice", "EQ", "compressor", "limiter"]
         );
         assert_eq!(chain.stages.len(), 6);
+        chain.controls.denoise.set_enabled(false);
+        assert_eq!(
+            chain.labels()[0],
+            "gate",
+            "denoise can be switched off live"
+        );
     }
 }

@@ -404,6 +404,44 @@ interface Props {
 }
 
 /** Effects for one channel. Every change applies live and is saved with the session. */
+/** Noise suppression on/off for a channel, applied live. */
+function DenoiseSwitch({ channel, initial }: { channel: ChannelName; initial: boolean }) {
+  const [on, setOn] = useState(initial);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <Card sx={{ borderRadius: 4, px: 2, py: 1.5, mb: 2 }}>
+      <FormControlLabel
+        control={
+          <Switch
+            checked={on}
+            onChange={(e) => {
+              const next = e.target.checked;
+              setOn(next);
+              setError(null);
+              api.setDenoise(channel, next).catch((err) => {
+                setOn(!next);
+                setError(errorText(err));
+              });
+            }}
+          />
+        }
+        label={<Typography variant="subtitle1">Noise suppression</Typography>}
+      />
+      <Typography variant="body2" color="text.secondary">
+        {channel === "mic"
+          ? "Removes fans, hum and background noise from your mic before anyone hears it."
+          : "Cleans up noise in what this channel plays, for example a friend's noisy mic in Chat."}{" "}
+        Adds 10 ms of delay while on.
+      </Typography>
+      {error && (
+        <Alert severity="error" sx={{ mt: 1 }}>
+          {error}
+        </Alert>
+      )}
+    </Card>
+  );
+}
+
 export default function EffectsDialog({ channel, title, onClose }: Props) {
   const [effects, setEffects] = useState<ChannelEffects | null>(null);
   const [tab, setTab] = useState(0);
@@ -428,13 +466,13 @@ export default function EffectsDialog({ channel, title, onClose }: Props) {
       </Tabs>
       <DialogContent dividers sx={{ minHeight: 420 }}>
         {error && <Alert severity="error">{error}</Alert>}
+        {effects && channel && <DenoiseSwitch channel={channel} initial={effects.denoise} />}
         {effects && channel && tab === 0 && <EqTab channel={channel} initial={effects.eq} />}
         {effects && channel && tab === 1 && (
           <DynamicsTab channel={channel} gate={effects.gate} compressor={effects.compressor} />
         )}
         {effects && (
           <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 2 }}>
-            {effects.denoise ? "Noise suppression (RNNoise) is on for this channel. " : ""}
             {effects.limiter ? "A limiter keeps peaks below clipping. " : ""}
             Changes are saved with your session; preset files are not modified.
           </Typography>

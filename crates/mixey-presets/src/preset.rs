@@ -51,8 +51,10 @@ pub enum DenoiseChoice {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChannelPreset {
-    #[serde(default, skip_serializing_if = "is_off")]
-    pub denoise: DenoiseChoice,
+    /// Noise suppression. Left out of a preset means off; in a session's per-channel overrides,
+    /// left out means "as the preset says" and an explicit `off` turns it off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub denoise: Option<DenoiseChoice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate: Option<GateSettings>,
     /// Voice changer: a `style` (deep, higher, chipmunk, monster, robot, radio, cave) and/or
@@ -66,10 +68,6 @@ pub struct ChannelPreset {
     /// Peak ceiling for a final limiter, in dBFS (for example -1.0).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limiter_ceiling_db: Option<f32>,
-}
-
-fn is_off(choice: &DenoiseChoice) -> bool {
-    *choice == DenoiseChoice::Off
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -105,6 +103,13 @@ impl fmt::Display for PresetError {
 }
 
 impl std::error::Error for PresetError {}
+
+impl ChannelPreset {
+    /// Whether noise suppression is on.
+    pub fn denoise_on(&self) -> bool {
+        self.denoise == Some(DenoiseChoice::Rnnoise)
+    }
+}
 
 impl Preset {
     pub fn from_toml(text: &str) -> Result<Self, PresetError> {
@@ -166,7 +171,7 @@ preamp_db = -2.0
         let preset = Preset::from_toml(EXAMPLE).unwrap();
         assert_eq!(preset.name.as_deref(), Some("Clean mic"));
         let mic = preset.channel("mic").unwrap();
-        assert_eq!(mic.denoise, DenoiseChoice::Rnnoise);
+        assert_eq!(mic.denoise, Some(DenoiseChoice::Rnnoise));
         let gate = mic.gate.unwrap();
         assert_eq!(gate.threshold_db, -50.0);
         assert_eq!(gate.hold_ms, GateSettings::default().hold_ms);

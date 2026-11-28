@@ -53,7 +53,7 @@ Mixey aims to give you the same everyday tools:
 | Mix slider | Balance any two channels against each other (like ChatMix, on any headset) | Engine done |
 | Routing matrix | Every channel can go to every output mix at its own level | Engine done |
 | Mic noise suppression | Removes fans, hum and background noise from your mic (RNNoise) | Done |
-| Chat noise suppression | The same, applied to your friends' voices | Done (as a channel effect) |
+| Chat noise suppression | The same, applied to your friends' voices | Done (switch on any channel, live) |
 | Parametric EQ | Up to 16 bands per channel: peaking, shelves, high/low pass, notch, band pass | Done |
 | Headphone EQ import | Load Equalizer APO / AutoEQ `ParametricEQ.txt` files | Done |
 | Noise gate | Silences the room between your words, with hysteresis, hold and range | Done |
@@ -118,7 +118,7 @@ mix plays, and a preset; Mixey remembers the setup for next time. With a stream 
 different balance than you do. Closing the window keeps Mixey running in the system tray;
 **Quit Mixey** in the tray menu stops it.
 
-The **effects** button on each strip opens that channel's EQ: a live response curve, up to 16
+The **effects** button on each strip opens that channel's **noise suppression** switch (useful on Chat for a friend's noisy mic) and its EQ: a live response curve, up to 16
 bands (bell, shelves, high/low pass, notch, band pass), the Sonar-style 10-band layout, and
 **Import AutoEQ / Equalizer APO** for headphone corrections. The mic also has **Mic processing**:
 noise gate and compressor. Everything you change (levels, mutes, balance, voice, EQ, gate,

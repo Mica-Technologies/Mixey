@@ -78,7 +78,7 @@ impl SessionConfig {
             .cloned()
             .unwrap_or_default();
         if let Some(over) = self.channels.get(name) {
-            if over.denoise != mixey_presets::DenoiseChoice::Off {
+            if over.denoise.is_some() {
                 settings.denoise = over.denoise;
             }
             if over.gate.is_some() {
@@ -449,11 +449,11 @@ mod tests {
         let effects = c.channel_effects(Some(&preset), "mic");
         assert_eq!(effects.gate, Some(edited_gate), "the edit wins");
         assert_eq!(
-            effects.eq.unwrap().preamp_db,
+            effects.eq.as_ref().unwrap().preamp_db,
             -3.0,
             "untouched sections come from the preset"
         );
-        assert_eq!(effects.denoise, mixey_presets::DenoiseChoice::Rnnoise);
+        assert!(effects.denoise_on());
 
         let back: SessionConfig = toml::from_str(&toml::to_string(&c).unwrap()).unwrap();
         assert_eq!(back, c);
