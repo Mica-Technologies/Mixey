@@ -48,7 +48,12 @@ let config: SessionConfig = {
   muted: false,
 };
 let summary: SessionSummary | null = null;
-let mockSettings = { start_at_login: false, resume_on_launch: true };
+let mockSettings = {
+  start_at_login: false,
+  resume_on_launch: true,
+  shortcut_voice: "Ctrl+Shift+KeyV" as string | null,
+  shortcut_mute_mic: null as string | null,
+};
 const mockApps: { id: string; name: string; channel: "game" | "chat" | null; elsewhere: boolean }[] = [
   { id: "101,102", name: "Discord", channel: "chat", elsewhere: false },
   { id: "201", name: "Game", channel: "game", elsewhere: false },

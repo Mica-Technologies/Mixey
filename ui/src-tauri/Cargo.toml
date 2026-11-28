@@ -25,6 +25,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 # Keep in step with @tauri-apps/api in ui/package.json (same major.minor).
 tauri = { version = "~2.11", features = ["tray-icon"] }
 tauri-plugin-autostart = "2.5.1"
+tauri-plugin-global-shortcut = "2.3.2"
 tauri-plugin-single-instance = "2.4.5"
 toml = "1.2.3"
 

@@ -24,6 +24,7 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, State, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 /// Everything the commands share. Commands are `async`, so they run on worker threads and
 /// never on the window's main thread (which COM has claimed for WebView2).
@@ -32,8 +33,10 @@ struct AppState {
     session: Mutex<Option<RunningSession>>,
     /// The configuration of the running (or last) session, kept in step with live edits.
     config: Mutex<SessionConfig>,
-    /// Set when resuming the last session at launch failed.
+    /// Set when resuming the last session at launch failed (or a hotkey action failed).
     startup_error: Mutex<Option<String>>,
+    /// The voice in use before the voice hotkey switched it off.
+    last_voice: Mutex<Option<VoiceSettings>>,
 }
 
 type CommandResult<T> = Result<T, String>;
@@ -683,17 +686,23 @@ fn import_eq_text(text: String) -> EqImport {
 
 /// App preferences, in `settings.toml` next to the session. Starting at sign-in is not stored
 /// here: the operating system's own autostart entry is the single source of truth for it.
-#[derive(Clone, Copy, Serialize, serde::Deserialize)]
+#[derive(Clone, Serialize, serde::Deserialize)]
 #[serde(default)]
 struct AppSettings {
     /// Start the last session as soon as Mixey opens.
     resume_on_launch: bool,
+    /// Global hotkey that switches the voice changer on and off, e.g. "Ctrl+Shift+V".
+    shortcut_voice: Option<String>,
+    /// Global hotkey that mutes and unmutes the mic.
+    shortcut_mute_mic: Option<String>,
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
             resume_on_launch: true,
+            shortcut_voice: None,
+            shortcut_mute_mic: None,
         }
     }
 }
@@ -718,13 +727,18 @@ fn load_settings(app: &AppHandle) -> AppSettings {
 struct SettingsDto {
     start_at_login: bool,
     resume_on_launch: bool,
+    shortcut_voice: Option<String>,
+    shortcut_mute_mic: Option<String>,
 }
 
 #[tauri::command(async)]
 fn get_settings(app: AppHandle) -> SettingsDto {
+    let stored = load_settings(&app);
     SettingsDto {
         start_at_login: app.autolaunch().is_enabled().unwrap_or(false),
-        resume_on_launch: load_settings(&app).resume_on_launch,
+        resume_on_launch: stored.resume_on_launch,
+        shortcut_voice: stored.shortcut_voice,
+        shortcut_mute_mic: stored.shortcut_mute_mic,
     }
 }
 
@@ -740,11 +754,103 @@ fn set_settings(app: AppHandle, settings: SettingsDto) -> CommandResult<Settings
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(text)?;
     }
+    let clean = |s: Option<String>| s.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
     let stored = AppSettings {
         resume_on_launch: settings.resume_on_launch,
+        shortcut_voice: clean(settings.shortcut_voice),
+        shortcut_mute_mic: clean(settings.shortcut_mute_mic),
     };
+    // Register first: an invalid or taken shortcut is reported and nothing is saved.
+    apply_shortcuts(&app, &stored)?;
     std::fs::write(&path, toml::to_string(&stored).map_err(text)?).map_err(text)?;
     Ok(get_settings(app))
+}
+
+fn parse_shortcut(text: &str) -> CommandResult<Shortcut> {
+    text.parse::<Shortcut>()
+        .map_err(|e| format!("{text:?} is not a valid shortcut: {e}"))
+}
+
+/// Replaces the registered global hotkeys with the ones in `settings`.
+fn apply_shortcuts(app: &AppHandle, settings: &AppSettings) -> CommandResult<()> {
+    let shortcuts = app.global_shortcut();
+    shortcuts.unregister_all().map_err(text)?;
+    let wanted = [&settings.shortcut_voice, &settings.shortcut_mute_mic];
+    let parsed: Vec<Shortcut> = wanted
+        .iter()
+        .filter_map(|s| s.as_deref())
+        .map(parse_shortcut)
+        .collect::<CommandResult<_>>()?;
+    if parsed.len() == 2 && parsed[0] == parsed[1] {
+        return Err("the two shortcuts must be different".into());
+    }
+    for shortcut in parsed {
+        shortcuts.register(shortcut).map_err(|e| {
+            format!(
+                "could not use {}: {e} (another app may already use it)",
+                shortcut.into_string()
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// Runs when a registered hotkey is pressed (also while a game has focus).
+fn on_shortcut(app: &AppHandle, shortcut: &Shortcut) {
+    let settings = load_settings(app);
+    let matches = |s: &Option<String>| {
+        s.as_deref()
+            .and_then(|s| s.parse::<Shortcut>().ok())
+            .is_some_and(|s| &s == shortcut)
+    };
+    let state = app.state::<AppState>();
+    let result = if matches(&settings.shortcut_voice) {
+        toggle_voice(app, &state)
+    } else if matches(&settings.shortcut_mute_mic) {
+        toggle_mic_mute(app, &state)
+    } else {
+        Ok(())
+    };
+    if let Err(e) = result
+        && let Ok(mut slot) = state.startup_error.lock()
+    {
+        *slot = Some(e);
+    }
+}
+
+/// Voice changer on/off: off remembers the current voice, on brings it back (Deep the first time).
+fn toggle_voice(app: &AppHandle, state: &State<'_, AppState>) -> CommandResult<()> {
+    let current = with_session(state, |s| {
+        Ok(s.voice()
+            .ok_or("the voice changer needs a mic input in the session")?
+            .settings())
+    })?;
+    let next = if current.enabled {
+        *state.last_voice.lock().map_err(text)? = Some(current);
+        VoiceSettings::off()
+    } else {
+        state
+            .last_voice
+            .lock()
+            .map_err(text)?
+            .unwrap_or_else(|| VoiceStyle::Deep.settings())
+    };
+    apply_voice(app, state, &next).map(|_| ())
+}
+
+fn toggle_mic_mute(app: &AppHandle, state: &State<'_, AppState>) -> CommandResult<()> {
+    let index = channel_index("mic").map_err(text)?;
+    let muted = with_session(state, |s| {
+        let now = !s.control().channel_muted(index).unwrap_or(false);
+        s.control().set_channel_mute(index, now).map_err(text)?;
+        Ok(now)
+    })?;
+    remember(app, state, |c| {
+        c.mute.retain(|m| m != "mic");
+        if muted {
+            c.mute.push("mic".into());
+        }
+    })
 }
 
 /// Why the session could not be resumed at launch, once; the UI shows it.
@@ -802,13 +908,29 @@ fn main() {
             // Started at sign-in: open hidden in the tray.
             Some(vec!["--minimized"]),
         ))
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        on_shortcut(app, shortcut);
+                    }
+                })
+                .build(),
+        )
         .manage(AppState::default())
         .setup(|app| {
             // The window is created hidden (tauri.conf.json) so a sign-in start never flashes it.
             if !std::env::args().any(|a| a == "--minimized") {
                 show_main_window(app.handle());
             }
-            if load_settings(app.handle()).resume_on_launch {
+            let settings = load_settings(app.handle());
+            if let Err(e) = apply_shortcuts(app.handle(), &settings) {
+                let state = app.state::<AppState>();
+                if let Ok(mut slot) = state.startup_error.lock() {
+                    *slot = Some(format!("Hotkeys: {e}"));
+                }
+            }
+            if settings.resume_on_launch {
                 resume_last_session(app.handle());
             }
             let open = MenuItem::with_id(app, "open", "Open Mixey", true, None::<&str>)?;
@@ -890,7 +1012,20 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::preset_file_name;
+    use super::{parse_shortcut, preset_file_name};
+
+    #[test]
+    fn shortcuts_parse_from_recorded_keys() {
+        assert!(parse_shortcut("Ctrl+Shift+V").is_ok());
+        assert!(parse_shortcut("Alt+F8").is_ok());
+        assert!(parse_shortcut("Ctrl+Alt+Digit1").is_ok());
+        assert_eq!(
+            parse_shortcut("Ctrl+Shift+KeyV").unwrap(),
+            parse_shortcut("Ctrl+Shift+V").unwrap()
+        );
+        let err = parse_shortcut("Ctrl+Banana").unwrap_err();
+        assert!(err.contains("not a valid shortcut"), "{err}");
+    }
 
     #[test]
     fn preset_names_become_safe_file_names() {

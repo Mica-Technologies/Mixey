@@ -130,8 +130,10 @@ appears in the Devices dialog.
 
 **Apps** lists the apps that are playing sound and lets you send each one to a channel (for example Discord to Chat). Windows remembers the choice for that app, exactly as if you had set its output in the volume mixer. An app can only go to a channel that listens to a playback device, such as a virtual cable's Input side.
 
-**Settings** can start Mixey when you sign in (it opens quietly in the tray) and start your last
-setup automatically when Mixey opens. Only one Mixey runs at a time: opening it again shows the
+**Settings** can start Mixey when you sign in (it opens quietly in the tray), start your last
+setup automatically when Mixey opens, and set **hotkeys** that work while a game has focus: one
+switches the voice changer on and off (back to the last voice you used), one mutes your mic.
+Both are unset until you choose them, so they never clash with game bindings. Only one Mixey runs at a time: opening it again shows the
 window of the one already running.
 
 ![Editing the mic's EQ](docs/images/eq.png)
@@ -450,8 +452,8 @@ clang`, plus the desktop app's WebKitGTK packages (see the CI workflow).
    editor, noise suppression, gate and compressor, device setup, per-app routing, tray,
    everything remembered, your own presets, start at sign-in, Windows installer build). Next:
    signed installers and automatic updates.
-5. **Voice changer:** done (pitch and formant shift, robot, radio, echo; switch live in the app or
-   from the command line). Next: a hotkey.
+5. **Voice changer:** done (pitch and formant shift, robot, radio, echo; switch live in the app,
+   from the command line, or with a global hotkey).
 6. **Streamer mode:** done (Personal / Stream mix switch; the stream mix plays to its own device
    for OBS).
 7. **Linux** through PipeWire: written, with Mixey's own virtual devices; needs testing on a real

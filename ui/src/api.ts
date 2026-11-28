@@ -142,6 +142,10 @@ export interface AppRoute {
 export interface AppSettings {
   start_at_login: boolean;
   resume_on_launch: boolean;
+  /** Global hotkey that switches the voice changer on and off, e.g. "Ctrl+Shift+KeyV". */
+  shortcut_voice: string | null;
+  /** Global hotkey that mutes and unmutes the mic. */
+  shortcut_mute_mic: string | null;
 }
 
 export interface EqImport {

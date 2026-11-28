@@ -11,6 +11,8 @@ import Switch from "@mui/material/Switch";
 import Typography from "@mui/material/Typography";
 
 import { api, errorText, type AppSettings } from "../api";
+import ShortcutField from "./ShortcutField";
+import Divider from "@mui/material/Divider";
 
 function Setting({
   checked,
@@ -75,6 +77,20 @@ export default function SettingsDialog({ open, onClose }: { open: boolean; onClo
               onChange={(v) => change({ resume_on_launch: v })}
               title="Start audio when Mixey opens"
               help="Picks up your last setup automatically: devices, levels and effects."
+            />
+            <Divider />
+            <Typography variant="overline" color="text.secondary">
+              Hotkeys (work while a game has focus)
+            </Typography>
+            <ShortcutField
+              label="Voice changer on / off"
+              value={settings.shortcut_voice}
+              onChange={(v) => change({ shortcut_voice: v })}
+            />
+            <ShortcutField
+              label="Mute mic"
+              value={settings.shortcut_mute_mic}
+              onChange={(v) => change({ shortcut_mute_mic: v })}
             />
           </Stack>
         )}

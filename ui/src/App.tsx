@@ -89,7 +89,9 @@ export default function App() {
   const [status, setStatus] = useState<Status | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
   const [saveOpen, setSaveOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(() =>
+    new URLSearchParams(window.location.search).has("settings"),
+  );
   const [appsOpen, setAppsOpen] = useState(() => new URLSearchParams(window.location.search).has("apps"));
   const [notice, setNotice] = useState<string | null>(null);
   // `?effects=<channel>` opens a channel's effects at start (used for preview screenshots).
