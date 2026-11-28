@@ -30,6 +30,8 @@ import ChannelStrip from "./components/ChannelStrip";
 import SetupDialog from "./components/SetupDialog";
 import EffectsDialog from "./components/EffectsDialog";
 import SavePresetDialog from "./components/SavePresetDialog";
+import SettingsDialog from "./components/SettingsDialog";
+import SettingsRounded from "@mui/icons-material/SettingsRounded";
 import BookmarkAddRounded from "@mui/icons-material/BookmarkAddRounded";
 import {
   api,
@@ -84,6 +86,7 @@ export default function App() {
   const [status, setStatus] = useState<Status | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
   const [saveOpen, setSaveOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   // `?effects=<channel>` opens a channel's effects at start (used for preview screenshots).
   const [effectsFor, setEffectsFor] = useState<ChannelName | null>(
@@ -101,7 +104,18 @@ export default function App() {
     api.loadConfig().then(setConfig).catch(report);
     api.summary().then(setSummary).catch(report);
     api.voiceStyles().then(setStyles).catch(report);
+    api.takeStartupError().then((e) => e && setError(e)).catch(report);
   }, [report]);
+
+  // Mixey may resume the last session in the background at launch; pick it up when it does.
+  useEffect(() => {
+    if (summary) return;
+    const timer = window.setInterval(() => {
+      api.summary().then((s) => s && setSummary(s)).catch(() => {});
+      api.takeStartupError().then((e) => e && setError(e)).catch(() => {});
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [summary]);
 
   // Poll meters and settings while running.
   useEffect(() => {
@@ -218,6 +232,11 @@ export default function App() {
                   Start
                 </Button>
               )}
+              <Tooltip title="Settings">
+                <IconButton aria-label="Settings" onClick={() => setSettingsOpen(true)}>
+                  <SettingsRounded />
+                </IconButton>
+              </Tooltip>
               <ThemeToggle />
             </Stack>
           </Card>
@@ -371,6 +390,8 @@ export default function App() {
         title={effectsFor ? TITLES[effectsFor] : ""}
         onClose={() => setEffectsFor(null)}
       />
+
+      <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
 
       <SavePresetDialog
         open={saveOpen}

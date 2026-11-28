@@ -127,6 +127,11 @@ export interface ChannelEffects {
   limiter: boolean;
 }
 
+export interface AppSettings {
+  start_at_login: boolean;
+  resume_on_launch: boolean;
+}
+
 export interface EqImport {
   eq: EqSettings;
   warnings: string[];
@@ -189,6 +194,9 @@ export const api = {
     invoke<void>("set_compressor", { channel, compressor }),
   importEqText: (text: string) => invoke<EqImport>("import_eq_text", { text }),
   savePreset: (name: string) => invoke<PresetInfo>("save_preset", { name }),
+  getSettings: () => invoke<AppSettings>("get_settings"),
+  setSettings: (settings: AppSettings) => invoke<AppSettings>("set_settings", { settings }),
+  takeStartupError: () => invoke<string | null>("take_startup_error"),
 };
 
 /** Linear gain to dB text. */

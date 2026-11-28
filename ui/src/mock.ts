@@ -48,6 +48,7 @@ let config: SessionConfig = {
   muted: false,
 };
 let summary: SessionSummary | null = null;
+let mockSettings = { start_at_login: false, resume_on_launch: true };
 // `?demo` in the URL starts the preview already running (for screenshots).
 if (new URLSearchParams(window.location.search).has("demo")) {
   queueMicrotask(() => (summary = makeSummary(config)));
@@ -230,6 +231,13 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
         return null;
       case "import_eq_text":
         return { eq: { preamp_db: -3, bands: [{ enabled: true, kind: "low_shelf", freq_hz: 105, q: 0.7, gain_db: 4 }] }, warnings: ["(preview: file contents not parsed)"] };
+      case "get_settings":
+        return mockSettings;
+      case "set_settings":
+        mockSettings = args.settings as typeof mockSettings;
+        return mockSettings;
+      case "take_startup_error":
+        return null;
       case "save_preset":
         return { name: args.name, path: `user/${String(args.name).toLowerCase()}.toml` };
       case "voice_styles":

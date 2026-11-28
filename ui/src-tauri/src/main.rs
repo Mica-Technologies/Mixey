@@ -22,6 +22,7 @@ use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, State, WindowEvent};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 /// Everything the commands share. Commands are `async`, so they run on worker threads and
 /// never on the window's main thread (which COM has claimed for WebView2).
@@ -30,6 +31,8 @@ struct AppState {
     session: Mutex<Option<RunningSession>>,
     /// The configuration of the running (or last) session, kept in step with live edits.
     config: Mutex<SessionConfig>,
+    /// Set when resuming the last session at launch failed.
+    startup_error: Mutex<Option<String>>,
 }
 
 type CommandResult<T> = Result<T, String>;
@@ -545,6 +548,107 @@ fn import_eq_text(text: String) -> EqImport {
     }
 }
 
+/// App preferences, in `settings.toml` next to the session. Starting at sign-in is not stored
+/// here: the operating system's own autostart entry is the single source of truth for it.
+#[derive(Clone, Copy, Serialize, serde::Deserialize)]
+#[serde(default)]
+struct AppSettings {
+    /// Start the last session as soon as Mixey opens.
+    resume_on_launch: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            resume_on_launch: true,
+        }
+    }
+}
+
+fn settings_path(app: &AppHandle) -> CommandResult<PathBuf> {
+    Ok(app
+        .path()
+        .app_config_dir()
+        .map_err(text)?
+        .join("settings.toml"))
+}
+
+fn load_settings(app: &AppHandle) -> AppSettings {
+    settings_path(app)
+        .ok()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| toml::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+#[derive(Serialize, serde::Deserialize)]
+struct SettingsDto {
+    start_at_login: bool,
+    resume_on_launch: bool,
+}
+
+#[tauri::command(async)]
+fn get_settings(app: AppHandle) -> SettingsDto {
+    SettingsDto {
+        start_at_login: app.autolaunch().is_enabled().unwrap_or(false),
+        resume_on_launch: load_settings(&app).resume_on_launch,
+    }
+}
+
+#[tauri::command(async)]
+fn set_settings(app: AppHandle, settings: SettingsDto) -> CommandResult<SettingsDto> {
+    let autolaunch = app.autolaunch();
+    if settings.start_at_login {
+        autolaunch.enable().map_err(text)?;
+    } else if autolaunch.is_enabled().unwrap_or(false) {
+        autolaunch.disable().map_err(text)?;
+    }
+    let path = settings_path(&app)?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(text)?;
+    }
+    let stored = AppSettings {
+        resume_on_launch: settings.resume_on_launch,
+    };
+    std::fs::write(&path, toml::to_string(&stored).map_err(text)?).map_err(text)?;
+    Ok(get_settings(app))
+}
+
+/// Why the session could not be resumed at launch, once; the UI shows it.
+#[tauri::command(async)]
+fn take_startup_error(state: State<'_, AppState>) -> CommandResult<Option<String>> {
+    Ok(state.startup_error.lock().map_err(text)?.take())
+}
+
+/// Starts the saved session in the background, so the window opens without waiting for devices.
+fn resume_last_session(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let state = app.state::<AppState>();
+        let result = (|| -> CommandResult<()> {
+            let path = config_path(&app)?;
+            if !path.exists() {
+                return Ok(());
+            }
+            let config = SessionConfig::load(&path).map_err(|e| format!("{e:#}"))?;
+            if config.inputs.is_empty() || config.outputs.is_empty() {
+                return Ok(());
+            }
+            let host = platform_host()?;
+            let session =
+                RunningSession::start(host.as_ref(), &config).map_err(|e| format!("{e:#}"))?;
+            *state.session.lock().map_err(text)? = Some(session);
+            *state.config.lock().map_err(text)? = config;
+            Ok(())
+        })();
+        if let Err(e) = result
+            && let Ok(mut slot) = state.startup_error.lock()
+        {
+            *slot = Some(format!("Could not resume your last session: {e}"));
+        }
+    });
+}
+
 fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
@@ -555,8 +659,25 @@ fn show_main_window(app: &AppHandle) {
 
 fn main() {
     tauri::Builder::default()
+        // Must come first: a second launch shows this instance instead of starting another
+        // engine that would fight over the same devices.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main_window(app);
+        }))
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            // Started at sign-in: open hidden in the tray.
+            Some(vec!["--minimized"]),
+        ))
         .manage(AppState::default())
         .setup(|app| {
+            // The window is created hidden (tauri.conf.json) so a sign-in start never flashes it.
+            if !std::env::args().any(|a| a == "--minimized") {
+                show_main_window(app.handle());
+            }
+            if load_settings(app.handle()).resume_on_launch {
+                resume_last_session(app.handle());
+            }
             let open = MenuItem::with_id(app, "open", "Open Mixey", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit Mixey", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &quit])?;
@@ -623,6 +744,9 @@ fn main() {
             set_compressor,
             import_eq_text,
             save_preset,
+            get_settings,
+            set_settings,
+            take_startup_error,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Mixey");

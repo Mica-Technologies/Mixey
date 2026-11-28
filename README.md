@@ -125,6 +125,10 @@ compressor) applies immediately and is saved with your session; preset files are
 modified. **Save preset** stores the effects on every channel as a preset of your own, which then
 appears in the Devices dialog.
 
+**Settings** can start Mixey when you sign in (it opens quietly in the tray) and start your last
+setup automatically when Mixey opens. Only one Mixey runs at a time: opening it again shows the
+window of the one already running.
+
 ![Editing the mic's EQ](docs/images/eq.png)
 
 Run it from source (needs [Node.js](https://nodejs.org) 24 and [pnpm](https://pnpm.io) as well
@@ -406,8 +410,8 @@ presets are already platform-independent and are tested on Linux in CI.
    clock-drift correction, session files, live commands. Next: per-app routing from Mixey
    itself, lower latency.
 3. **Desktop app:** done (Tauri, Material design: strips, meters, mix slider, voice picker, EQ
-   editor, gate and compressor, device setup, tray, everything remembered). Next: installer, start at
-   login, saving your own presets.
+   editor, gate and compressor, device setup, tray, everything remembered, your own presets, start at
+   sign-in, Windows installer). Next: signed installers and automatic updates.
 4. **Voice changer:** done on the command line (pitch and formant shift, robot, radio, echo,
    live switching). Next: a push-to-talk-style hotkey and controls in the app.
 5. **Streamer mode** in the app: a separate stream mix as its own device for OBS.
