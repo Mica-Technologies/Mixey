@@ -358,6 +358,9 @@ person, rather than its pitch) where they were, so `deep` sounds like a deeper v
 than a slowed-down recording. It is built on
 [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch).
 
+**In the app:** pick a style on the Voice card, or **Adjust** to build your own (pitch, voice size,
+robot, radio, grit, echo) while you talk.
+
 **Live:** in `mixey run` or `mixey route --channel mic`, type `voice deep`, `voice robot`,
 `voice pitch -3`, `voice formant 2` or `voice off`. The mic channel always has a voice changer
 ready, switched off until you use it.

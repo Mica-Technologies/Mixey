@@ -274,6 +274,9 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
         return null;
       case "save_preset":
         return { name: args.name, path: `user/${String(args.name).toLowerCase()}.toml` };
+      case "set_voice_settings":
+        state.voice = args.settings as VoiceSettings;
+        return state.voice;
       case "voice_styles":
         return Object.entries(styles).map(([name, s]) => ({ name, settings: { ...neutralVoice(), enabled: true, ...s } }));
       default:

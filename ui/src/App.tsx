@@ -34,6 +34,8 @@ import SavePresetDialog from "./components/SavePresetDialog";
 import SettingsDialog from "./components/SettingsDialog";
 import AppsDialog from "./components/AppsDialog";
 import OutputsCard from "./components/OutputsCard";
+import VoiceDialog from "./components/VoiceDialog";
+import TuneRounded from "@mui/icons-material/TuneRounded";
 import AppsRounded from "@mui/icons-material/AppsRounded";
 import SettingsRounded from "@mui/icons-material/SettingsRounded";
 import BookmarkAddRounded from "@mui/icons-material/BookmarkAddRounded";
@@ -93,6 +95,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(() =>
     new URLSearchParams(window.location.search).has("settings"),
   );
+  const [voiceOpen, setVoiceOpen] = useState(() => new URLSearchParams(window.location.search).has("voice"));
   const [appsOpen, setAppsOpen] = useState(() => new URLSearchParams(window.location.search).has("apps"));
   const [notice, setNotice] = useState<string | null>(null);
   // `?effects=<channel>` opens a channel's effects at start (used for preview screenshots).
@@ -344,9 +347,17 @@ export default function App() {
                 <Card sx={{ borderRadius: 4, px: 3, py: 2, flex: 1, opacity: micWired ? 1 : 0.55 }}>
                   <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
                     <RecordVoiceOverRounded color="primary" fontSize="small" />
-                    <Typography variant="overline" color="text.secondary">
+                    <Typography variant="overline" color="text.secondary" sx={{ flexGrow: 1 }}>
                       Voice
                     </Typography>
+                    <Button
+                      size="small"
+                      startIcon={<TuneRounded />}
+                      disabled={!micWired}
+                      onClick={() => setVoiceOpen(true)}
+                    >
+                      Adjust
+                    </Button>
                   </Stack>
                   <Stack direction="row" useFlexGap sx={{ flexWrap: "wrap", gap: 1, mt: 0.5 }}>
                     {[null, ...styles.map((s) => s.name)].map((style) => {
@@ -429,6 +440,8 @@ export default function App() {
       />
 
       <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+
+      <VoiceDialog open={voiceOpen} onClose={() => setVoiceOpen(false)} current={status?.voice ?? null} />
 
       <AppsDialog open={appsOpen} onClose={() => setAppsOpen(false)} inputs={summary?.inputs ?? []} />
 
