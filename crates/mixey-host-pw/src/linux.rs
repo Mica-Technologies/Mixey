@@ -6,15 +6,15 @@ use std::sync::{Arc, Mutex, Once, OnceLock, mpsc};
 use std::thread::{self, JoinHandle};
 
 use mixey_core::FRAME_CHANNELS;
-use mixey_host::{AudioHost, DeviceInfo, Direction, HostError, RenderCallback, Stream, rtrb};
+use mixey_host::{AudioHost, DeviceInfo, HostError, RenderCallback, Stream, rtrb};
 use pipewire as pw;
 use pw::properties::properties;
 use pw::spa;
 use spa::pod::Pod;
 
 use crate::naming::{
-    VIRTUAL_DEVICES, bytes_to_samples, default_devices, device_from_node, samples_to_bytes,
-    target_for,
+    VIRTUAL_DEVICES, bytes_to_samples, default_devices, devices_from_node, is_loopback,
+    samples_to_bytes, target_for,
 };
 
 /// Samples a stream can move per callback (a generous PipeWire quantum, stereo).
@@ -90,14 +90,12 @@ fn list_devices() -> Result<Vec<DeviceInfo>, HostError> {
             let Some(props) = global.props else {
                 return;
             };
-            if let Some(device) = device_from_node(
+            found_clone.borrow_mut().extend(devices_from_node(
                 props.get("media.class"),
                 props.get("node.name"),
                 props.get("node.description"),
                 props.get("node.nick"),
-            ) {
-                found_clone.borrow_mut().push(device);
-            }
+            ));
         })
         .register();
     roundtrip(&c)?;
@@ -443,9 +441,7 @@ impl AudioHost for PipeWireHost {
         sink: rtrb::Producer<f32>,
     ) -> Result<Box<dyn Stream>, HostError> {
         // A playback device (sink) is recorded through its monitor.
-        let loopback = list_devices()?
-            .iter()
-            .any(|d| d.id == device_id && d.direction == Direction::Render);
+        let loopback = is_loopback(&list_devices()?, device_id);
         let target = target_for(device_id).map(str::to_owned);
         PwStream::spawn("mixey-capture", move |ready, stop, error| {
             run_capture(target, loopback, sample_rate, sink, ready, stop, error)

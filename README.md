@@ -65,7 +65,7 @@ Mixey aims to give you the same everyday tools:
 | Desktop app | Mixer window: channel strips, meters, mix slider, voice picker, EQ editor, mic gate/compressor, device setup; remembers everything; keeps running in the tray | Done (no installer yet) |
 | Voice changer | Deeper or higher voice that still sounds human, chipmunk, monster, robot, radio, echo; switch live | Done (command line) |
 | Better noise suppression | DeepFilterNet, for keyboard clicks and voices in the background | Planned |
-| Linux (PipeWire) | Mixey's own virtual devices with no driver needed | Planned |
+| Linux (PipeWire) | Mixey's own virtual devices with no driver needed | Built; awaiting testing on a real desktop |
 | Spatial audio | Virtual surround for headphones | Planned (later) |
 | Mixey's own Windows driver | Named "Mixey" devices without a third-party cable | Planned (separate track) |
 
@@ -382,9 +382,33 @@ you always know when the result differs.
 
 ## Linux
 
-Planned, not built yet. Mixey will use PipeWire to create its own "Mixey Game", "Mixey Chat"
-(and so on) devices and a "Mixey Mic" source, with no driver or cable. The engine, effects and
-presets are already platform-independent and are tested on Linux in CI.
+> **Early:** the Linux host is written and builds in CI, but has not yet been tried on a real
+> Linux desktop. Reports welcome.
+
+On Linux Mixey needs no driver and no virtual cable. While it runs, PipeWire shows Mixey's own
+devices:
+
+| Device | What it is |
+|---|---|
+| Mixey Game, Mixey Chat, Mixey Media, Mixey Aux | Virtual speakers. Send an app to one in your sound settings (or `pavucontrol`) and it lands on that channel. |
+| Mixey Mic | A virtual microphone carrying your processed mic. Pick it as the input in Discord or OBS. |
+
+A session on Linux therefore looks like this:
+
+```toml
+[inputs]
+game = "Mixey Game"
+chat = "Mixey Chat"
+mic = "default"          # your real microphone
+
+[outputs]
+personal = "default"     # your headset
+mic = "Mixey Mic"
+```
+
+Requirements: PipeWire 0.3.49 or newer (Ubuntu 24.04, Debian 12, Fedora and newer). Building needs the PipeWire
+development headers and clang, for example `sudo apt install libpipewire-0.3-dev libspa-0.2-dev
+clang`, plus the desktop app's WebKitGTK packages (see the CI workflow).
 
 ## Latency and CPU
 

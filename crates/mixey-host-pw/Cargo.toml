@@ -10,6 +10,6 @@ rust-version.workspace = true
 mixey-core.workspace = true
 mixey-host.workspace = true
 
-# PipeWire 0.3.44+ (every current distribution) for `target.object`.
+# PipeWire 0.3.49+ for `target.object` and `pw_buffer.requested` (Ubuntu 24.04, Debian 12, Fedora).
 [target.'cfg(target_os = "linux")'.dependencies]
-pipewire = { version = "0.10.1", features = ["v0_3_44"] }
+pipewire = { version = "0.10.1", features = ["v0_3_49"] }

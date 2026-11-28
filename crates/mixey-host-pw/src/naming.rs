@@ -16,6 +16,37 @@ pub const VIRTUAL_DEVICES: [(&str, &str, bool); 5] = [
     ("mixey_mic", "Mixey Mic", true),
 ];
 
+/// Turns a PipeWire node into the devices Mixey lists for it: none for anything that is not an
+/// audio device (application streams, video, MIDI), one for a sink or a source, and two for a
+/// virtual source such as Mixey Mic, which is both recorded by apps and played into by Mixey.
+pub fn devices_from_node(
+    media_class: Option<&str>,
+    node_name: Option<&str>,
+    description: Option<&str>,
+    nick: Option<&str>,
+) -> Vec<DeviceInfo> {
+    let Some(device) = device_from_node(media_class, node_name, description, nick) else {
+        return Vec::new();
+    };
+    if media_class == Some("Audio/Source/Virtual") {
+        let playable = DeviceInfo {
+            direction: Direction::Render,
+            ..device.clone()
+        };
+        vec![device, playable]
+    } else {
+        vec![device]
+    }
+}
+
+/// Whether capturing `device_id` means recording a sink's monitor (loopback): true for a
+/// playback-only device, false for anything that can be recorded directly.
+pub fn is_loopback(devices: &[DeviceInfo], device_id: &str) -> bool {
+    let same = || devices.iter().filter(|d| d.id == device_id);
+    same().any(|d| d.direction == Direction::Render)
+        && !same().any(|d| d.direction == Direction::Capture)
+}
+
 /// Turns a PipeWire node's properties into a device, or `None` for anything that is not an
 /// audio device (application streams, video, MIDI).
 ///
@@ -141,6 +172,34 @@ mod tests {
         );
         assert!(device_from_node(Some("Video/Source"), Some("cam"), None, None).is_none());
         assert!(device_from_node(Some("Audio/Sink"), None, Some("x"), None).is_none());
+    }
+
+    #[test]
+    fn virtual_sources_are_playable_and_not_loopback() {
+        let mut devices = devices_from_node(
+            Some("Audio/Source/Virtual"),
+            Some("mixey_mic"),
+            Some("Mixey Mic"),
+            None,
+        );
+        assert_eq!(devices.len(), 2);
+        assert!(devices.iter().any(|d| d.direction == Direction::Render));
+        devices.extend(devices_from_node(
+            Some("Audio/Sink"),
+            Some("mixey_game"),
+            Some("Mixey Game"),
+            None,
+        ));
+        assert!(
+            !is_loopback(&devices, "mixey_mic"),
+            "a source is recorded directly"
+        );
+        assert!(
+            is_loopback(&devices, "mixey_game"),
+            "a sink is recorded through its monitor"
+        );
+        assert!(!is_loopback(&devices, "nothing"));
+        assert!(devices_from_node(Some("Stream/Output/Audio"), Some("app"), None, None).is_empty());
     }
 
     #[test]
