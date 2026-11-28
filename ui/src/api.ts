@@ -215,6 +215,7 @@ export const api = {
   getSettings: () => invoke<AppSettings>("get_settings"),
   setSettings: (settings: AppSettings) => invoke<AppSettings>("set_settings", { settings }),
   takeStartupError: () => invoke<string | null>("take_startup_error"),
+  recoveryStatus: () => invoke<string | null>("recovery_status"),
   apps: () => invoke<AppRoute[]>("apps"),
   routeApp: (appId: string, channel: string | null) => invoke<void>("route_app", { appId, channel }),
 };

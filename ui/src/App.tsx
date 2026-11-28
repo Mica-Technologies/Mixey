@@ -4,6 +4,7 @@ import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Card from "@mui/material/Card";
 import Chip from "@mui/material/Chip";
+import CircularProgress from "@mui/material/CircularProgress";
 import Container from "@mui/material/Container";
 import IconButton from "@mui/material/IconButton";
 import Slider from "@mui/material/Slider";
@@ -99,6 +100,7 @@ export default function App() {
     () => (new URLSearchParams(window.location.search).get("effects") as ChannelName | null) ?? null,
   );
   const [error, setError] = useState<string | null>(null);
+  const [recovering, setRecovering] = useState<string | null>(null);
   const [view, setView] = useState<"personal" | "stream">("personal");
   const [styles, setStyles] = useState<VoiceStyleInfo[]>([]);
   const [balanceDrag, setBalanceDrag] = useState<number | null>(null);
@@ -119,6 +121,7 @@ export default function App() {
     const timer = window.setInterval(() => {
       api.summary().then((s) => s && setSummary(s)).catch(() => {});
       api.takeStartupError().then((e) => e && setError(e)).catch(() => {});
+      api.recoveryStatus().then(setRecovering).catch(() => {});
     }, 1000);
     return () => window.clearInterval(timer);
   }, [summary]);
@@ -157,6 +160,7 @@ export default function App() {
   const stop = async () => {
     await api.stop().catch(report);
     setSummary(null);
+    setRecovering(null);
   };
 
   const running = summary !== null;
@@ -187,16 +191,19 @@ export default function App() {
               </Typography>
               <Chip
                 size="small"
-                color={running ? "success" : "default"}
-                variant={running ? "filled" : "outlined"}
+                color={running ? "success" : recovering ? "warning" : "default"}
+                variant={running || recovering ? "filled" : "outlined"}
                 label={
                   running
                     ? status && status.underruns > 0
                       ? `Running · ${status.underruns} dropouts`
                       : "Running"
-                    : "Stopped"
+                    : recovering
+                      ? "Reconnecting"
+                      : "Stopped"
                 }
               />
+
               <Box sx={{ flexGrow: 1 }} />
               {running && streamWired && (
                 <ToggleButtonGroup
@@ -251,6 +258,23 @@ export default function App() {
               <ThemeToggle />
             </Stack>
           </Card>
+
+          {!running && recovering && (
+            <Alert
+              severity="info"
+              icon={<CircularProgress size={20} />}
+              action={
+                <Button color="inherit" size="small" onClick={stop}>
+                  Stop trying
+                </Button>
+              }
+            >
+              <strong>Reconnecting…</strong> Mixey will start again as soon as your devices are back.
+              <Typography variant="caption" component="div" color="text.secondary">
+                {recovering}
+              </Typography>
+            </Alert>
+          )}
 
           {!running && (
             <Card sx={{ borderRadius: 4, p: 6, textAlign: "center" }}>

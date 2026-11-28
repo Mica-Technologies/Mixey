@@ -266,6 +266,10 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
       case "set_settings":
         mockSettings = args.settings as typeof mockSettings;
         return mockSettings;
+      case "recovery_status":
+        return new URLSearchParams(window.location.search).has("recovering") && !summary
+          ? "Headphones (USB Headset) stopped: device was removed. Retrying: no playback device matches"
+          : null;
       case "take_startup_error":
         return null;
       case "save_preset":

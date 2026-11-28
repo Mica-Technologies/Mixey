@@ -40,6 +40,40 @@ fn to_wasapi(direction: Direction) -> wasapi::Direction {
     }
 }
 
+/// While alive, the current thread is in the Multimedia Class Scheduler Service's "Pro Audio"
+/// class: Windows schedules it ahead of ordinary work, so a game loading the CPU does not starve
+/// the audio. If MMCSS is unavailable, audio still runs at normal priority.
+struct ProAudioPriority(Option<windows::Win32::Foundation::HANDLE>);
+
+impl ProAudioPriority {
+    fn join() -> Self {
+        use windows::Win32::System::Threading::{
+            AVRT_PRIORITY_HIGH, AvSetMmThreadCharacteristicsW, AvSetMmThreadPriority,
+        };
+        let mut task_index = 0u32;
+        // SAFETY: valid task name and out pointer; the handle is released in Drop.
+        let handle = unsafe {
+            AvSetMmThreadCharacteristicsW(windows_core::w!("Pro Audio"), &mut task_index)
+        }
+        .ok();
+        if let Some(h) = handle {
+            // SAFETY: `h` came from AvSetMmThreadCharacteristicsW.
+            let _ = unsafe { AvSetMmThreadPriority(h, AVRT_PRIORITY_HIGH) };
+        }
+        Self(handle)
+    }
+}
+
+impl Drop for ProAudioPriority {
+    fn drop(&mut self) {
+        if let Some(h) = self.0.take() {
+            // SAFETY: handle from AvSetMmThreadCharacteristicsW, reverted once.
+            let _ =
+                unsafe { windows::Win32::System::Threading::AvRevertMmThreadCharacteristics(h) };
+        }
+    }
+}
+
 /// Makes sure COM is initialised on the calling thread (multithreaded apartment).
 fn init_com() {
     // Returns S_FALSE or RPC_E_CHANGED_MODE when already initialised; both are fine for us.
@@ -151,6 +185,7 @@ impl WasapiStream {
                 .name(name.to_owned())
                 .spawn(move || {
                     init_com();
+                    let _priority = ProAudioPriority::join();
                     let result = body(&stop, &ready_tx);
                     if let Err(e) = result {
                         // Reaches the caller if we failed before reporting ready.
@@ -341,4 +376,15 @@ fn render_loop(
     }
     client.stop_stream().map_err(|e| err("stop playback", e))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn pro_audio_priority_can_be_joined_and_left() {
+        // Harmless outside audio: it only changes this test thread's scheduling class.
+        let guard = super::ProAudioPriority::join();
+        assert!(guard.0.is_some(), "MMCSS refused the Pro Audio class");
+        drop(guard);
+    }
 }

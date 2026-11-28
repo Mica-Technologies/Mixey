@@ -133,7 +133,12 @@ appears in the Devices dialog.
 **Settings** can start Mixey when you sign in (it opens quietly in the tray), start your last
 setup automatically when Mixey opens, and set **hotkeys** that work while a game has focus: one
 switches the voice changer on and off (back to the last voice you used), one mutes your mic.
-Both are unset until you choose them, so they never clash with game bindings. Only one Mixey runs at a time: opening it again shows the
+Both are unset until you choose them, so they never clash with game bindings.
+
+If a device goes away while Mixey runs (a wireless headset going to sleep, a USB device
+unplugged) or is not there yet when Mixey starts, Mixey shows **Reconnecting** and starts again by
+itself once the device is back. On Windows, Mixey's audio threads run in the system's "Pro Audio"
+scheduling class, so a game loading the CPU does not cause dropouts. Only one Mixey runs at a time: opening it again shows the
 window of the one already running.
 
 ![Editing the mic's EQ](docs/images/eq.png)

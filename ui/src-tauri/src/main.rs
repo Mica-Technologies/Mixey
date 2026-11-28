@@ -37,6 +37,8 @@ struct AppState {
     startup_error: Mutex<Option<String>>,
     /// The voice in use before the voice hotkey switched it off.
     last_voice: Mutex<Option<VoiceSettings>>,
+    /// Set while a device has gone away and Mixey keeps retrying the session.
+    recovering: Mutex<Option<String>>,
 }
 
 type CommandResult<T> = Result<T, String>;
@@ -189,6 +191,7 @@ fn start(
             config.balance = previous.balance;
         }
     }
+    *state.recovering.lock().map_err(text)? = None;
     let mut slot = state.session.lock().map_err(text)?;
     // Release the devices before opening them again.
     *slot = None;
@@ -204,8 +207,15 @@ fn start(
 
 #[tauri::command(async)]
 fn stop(state: State<'_, AppState>) -> CommandResult<()> {
+    *state.recovering.lock().map_err(text)? = None;
     *state.session.lock().map_err(text)? = None;
     Ok(())
+}
+
+/// Why Mixey is waiting to reconnect, while it is.
+#[tauri::command(async)]
+fn recovery_status(state: State<'_, AppState>) -> CommandResult<Option<String>> {
+    Ok(state.recovering.lock().map_err(text)?.clone())
 }
 
 fn with_session<T>(
@@ -880,10 +890,72 @@ fn resume_last_session(app: &AppHandle) {
             *state.config.lock().map_err(text)? = config;
             Ok(())
         })();
+        // A device that is not there yet (headset still off): keep retrying in the background.
         if let Err(e) = result
-            && let Ok(mut slot) = state.startup_error.lock()
+            && let Ok(mut recovering) = state.recovering.lock()
         {
-            *slot = Some(format!("Could not resume your last session: {e}"));
+            *recovering = Some(format!("Could not start your last session: {e}"));
+        }
+    });
+}
+
+/// How often the watchdog checks the session and retries a lost device.
+const WATCHDOG_PERIOD: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Keeps audio going when a device disappears (a wireless headset sleeping, a USB unplug): the
+/// session is released and retried until its devices are back. Stop cancels the retrying.
+fn spawn_watchdog(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(WATCHDOG_PERIOD);
+            let state = app.state::<AppState>();
+            // A stopped device ends the session; remember why and release the rest.
+            let lost = state.session.lock().ok().and_then(|mut slot| {
+                let error = slot.as_ref().and_then(RunningSession::error)?;
+                *slot = None;
+                Some(error)
+            });
+            if let Some(error) = lost
+                && let Ok(mut recovering) = state.recovering.lock()
+            {
+                *recovering = Some(error);
+            }
+            let Some(reason) = state.recovering.lock().ok().and_then(|r| r.clone()) else {
+                continue;
+            };
+            let config = match state.config.lock() {
+                Ok(c) => c.clone(),
+                Err(_) => continue,
+            };
+            let attempt = platform_host().and_then(|host| {
+                RunningSession::start(host.as_ref(), &config).map_err(|e| format!("{e:#}"))
+            });
+            let Ok(mut recovering) = state.recovering.lock() else {
+                continue;
+            };
+            // Stop (or a manual Start) may have happened meanwhile: then leave it alone.
+            if recovering.is_none() {
+                continue;
+            }
+            match attempt {
+                Ok(session) => {
+                    if let Ok(mut slot) = state.session.lock()
+                        && slot.is_none()
+                    {
+                        *slot = Some(session);
+                    }
+                    *recovering = None;
+                }
+                Err(e) => {
+                    let first = reason
+                        .split(" Retrying")
+                        .next()
+                        .unwrap_or(&reason)
+                        .to_owned();
+                    *recovering = Some(format!("{first} Retrying: {e}"));
+                }
+            }
         }
     });
 }
@@ -933,6 +1005,7 @@ fn main() {
             if settings.resume_on_launch {
                 resume_last_session(app.handle());
             }
+            spawn_watchdog(app.handle());
             let open = MenuItem::with_id(app, "open", "Open Mixey", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit Mixey", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &quit])?;
@@ -1005,6 +1078,7 @@ fn main() {
             apps,
             route_app,
             set_denoise,
+            recovery_status,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Mixey");
