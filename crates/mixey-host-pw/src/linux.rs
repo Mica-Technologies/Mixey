@@ -7,7 +7,8 @@ use std::thread::{self, JoinHandle};
 
 use mixey_core::FRAME_CHANNELS;
 use mixey_host::{
-    AudioApp, AudioHost, DeviceInfo, HostError, RenderCallback, Stream, StreamConfig, rtrb,
+    AudioApp, AudioHost, CaptureSink, ChannelPosition, DeviceInfo, HostError, RenderCallback,
+    Stream, StreamConfig,
 };
 use pipewire as pw;
 use pw::properties::properties;
@@ -386,7 +387,7 @@ fn run_capture(
     target: Option<String>,
     loopback: bool,
     config: StreamConfig,
-    mut sink: rtrb::Producer<f32>,
+    mut sink: CaptureSink,
     ready: &Ready,
     stop: pw::channel::Receiver<()>,
     error: Arc<Mutex<Option<HostError>>>,
@@ -409,6 +410,12 @@ fn run_capture(
     let stream = pw::stream::StreamBox::new(&c.core, "mixey-input", props)
         .map_err(|e| err("creating the input stream", e))?;
     let mut scratch = vec![0.0f32; SCRATCH_SAMPLES];
+    // PipeWire is asked for stereo, so a downmix sees two front channels (surround sources are
+    // folded by PipeWire's channel mixer for now).
+    let mut folded = vec![0.0f32; SCRATCH_SAMPLES];
+    if let Some(downmix) = sink.downmix.as_mut() {
+        downmix.configure(&[ChannelPosition::FrontLeft, ChannelPosition::FrontRight]);
+    }
     let _listener = stream
         .add_local_listener_with_user_data(())
         .state_changed(record_failures(Arc::clone(&error)))
@@ -425,13 +432,21 @@ fn run_capture(
                 return;
             };
             let n = bytes_to_samples(&bytes[..size.min(bytes.len())], &mut scratch);
-            let fit = n.min(sink.slots());
+            let n = n - n % FRAME_CHANNELS;
+            let samples: &[f32] = match sink.downmix.as_mut() {
+                Some(downmix) => {
+                    downmix.process(&scratch[..n], &mut folded[..n]);
+                    &folded[..n]
+                }
+                None => &scratch[..n],
+            };
+            let fit = n.min(sink.producer.slots());
             let fit = fit - fit % FRAME_CHANNELS;
-            if let Ok(mut chunk) = sink.write_chunk(fit) {
+            if let Ok(mut chunk) = sink.producer.write_chunk(fit) {
                 let (a, b) = chunk.as_mut_slices();
                 let split = a.len();
-                a.copy_from_slice(&scratch[..split]);
-                b.copy_from_slice(&scratch[split..fit]);
+                a.copy_from_slice(&samples[..split]);
+                b.copy_from_slice(&samples[split..fit]);
                 chunk.commit_all();
             }
         })
@@ -551,7 +566,7 @@ impl AudioHost for PipeWireHost {
         &self,
         device_id: &str,
         config: StreamConfig,
-        sink: rtrb::Producer<f32>,
+        sink: CaptureSink,
     ) -> Result<Box<dyn Stream>, HostError> {
         // A playback device (sink) is recorded through its monitor.
         let loopback = is_loopback(&list_devices()?, device_id);

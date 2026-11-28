@@ -2322,6 +2322,7 @@ dependencies = [
  "mixey-host-win",
  "mixey-presets",
  "mixey-session",
+ "mixey-spatial",
  "mixey-voice",
  "serde",
  "tauri",
@@ -2401,6 +2402,7 @@ name = "mixey-presets"
 version = "0.1.0"
 dependencies = [
  "mixey-dsp",
+ "mixey-spatial",
  "mixey-voice",
  "serde",
  "toml 1.2.3+spec-1.1.0",
@@ -2416,9 +2418,19 @@ dependencies = [
  "mixey-dsp",
  "mixey-host",
  "mixey-presets",
+ "mixey-spatial",
  "mixey-voice",
  "serde",
  "toml 1.2.3+spec-1.1.0",
+]
+
+[[package]]
+name = "mixey-spatial"
+version = "0.1.0"
+dependencies = [
+ "mixey-core",
+ "mixey-host",
+ "serde",
 ]
 
 [[package]]

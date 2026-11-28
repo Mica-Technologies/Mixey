@@ -41,6 +41,10 @@ export interface InputSummary {
   device: string;
   device_id: string;
   loopback: boolean;
+  /** Channels the device delivers (2, or 6/8 for surround). */
+  source_channels: number;
+  /** Opened in the device's own layout for surround. */
+  native_layout: boolean;
   effects: string[];
   latency_ms: number;
 }
@@ -130,6 +134,16 @@ export interface ChannelEffects {
   gate: GateSettings | null;
   compressor: CompressorSettings | null;
   limiter: boolean;
+  /** Headphone surround; null on the mic. */
+  spatial: SpatialSettings | null;
+  /** Channels the device delivers: 2 stereo, 6 or 8 surround (0 before audio starts). */
+  source_channels: number;
+}
+
+export interface SpatialSettings {
+  enabled: boolean;
+  /** Early reflections, 0..1. */
+  room: number;
 }
 
 export interface AppRoute {
@@ -212,6 +226,9 @@ export const api = {
   setGate: (channel: ChannelName, gate: GateSettings) => invoke<void>("set_gate", { channel, gate }),
   setCompressor: (channel: ChannelName, compressor: CompressorSettings) =>
     invoke<void>("set_compressor", { channel, compressor }),
+  /** Returns the new summary when the audio restarted to open the device in 7.1. */
+  setSpatial: (channel: ChannelName, spatial: SpatialSettings) =>
+    invoke<SessionSummary | null>("set_spatial", { channel, spatial }),
   importEqText: (text: string) => invoke<EqImport>("import_eq_text", { text }),
   savePreset: (name: string) => invoke<PresetInfo>("save_preset", { name }),
   getSettings: () => invoke<AppSettings>("get_settings"),

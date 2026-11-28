@@ -35,6 +35,7 @@ import {
   type ChannelName,
   type CompressorSettings,
   type GateSettings,
+  type SpatialSettings,
 } from "../api";
 import {
   FILTER_LABELS,
@@ -487,6 +488,101 @@ function DenoisePicker({
     </Card>
   );
 }
+/** Headphone surround for a channel (not the mic): virtual speakers around you. */
+function SurroundCard({
+  channel,
+  initial,
+  sourceChannels,
+  onReopened,
+}: {
+  channel: ChannelName;
+  initial: SpatialSettings;
+  sourceChannels: number;
+  onReopened: () => void;
+}) {
+  const [spatial, setSpatial] = useState(initial);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const sendRoom = useThrottled(
+    useCallback(
+      (value: SpatialSettings) =>
+        api.setSpatial(channel, value).catch((e) => setError(errorText(e))),
+      [channel],
+    ),
+  );
+  const toggle = async (enabled: boolean) => {
+    const next = { ...spatial, enabled };
+    setSpatial(next);
+    setError(null);
+    setBusy(true);
+    try {
+      // Turning it on may restart the audio to open the device in its own (7.1) layout.
+      if (await api.setSpatial(channel, next)) onReopened();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const layout = sourceChannels === 8 ? "7.1" : sourceChannels === 6 ? "5.1" : `${sourceChannels}-channel`;
+  return (
+    <Card sx={{ borderRadius: 4, px: 2, py: 1.5, mb: 2 }}>
+      <Stack direction="row" spacing={2} sx={{ alignItems: "center" }}>
+        <Typography variant="subtitle1" sx={{ flexGrow: 1 }}>
+          Headphone surround
+        </Typography>
+        <Switch
+          checked={spatial.enabled}
+          disabled={busy}
+          onChange={(e) => toggle(e.target.checked)}
+          slotProps={{ input: { "aria-label": "Headphone surround" } }}
+        />
+      </Stack>
+      <Typography variant="body2" color="text.secondary">
+        Places the sound on speakers around you, so footsteps behind you sound behind you.
+      </Typography>
+      {spatial.enabled && (
+        <>
+          {sourceChannels > 2 ? (
+            <Alert severity="success" sx={{ mt: 1 }}>
+              Receiving {layout} sound: each channel has its own place around you.
+            </Alert>
+          ) : sourceChannels === 2 ? (
+            <Alert severity="info" sx={{ mt: 1 }}>
+              This source is stereo, so you hear its left and right as two speakers in front of you.
+              For real 7.1, set the cable to 7.1 in Windows (Sound settings, More sound settings,
+              Playback, the cable, Configure, 7.1 Surround), and pick 7.1 in the game.
+            </Alert>
+          ) : null}
+          <Box sx={{ mt: 1, maxWidth: 360 }}>
+            <Labeled label="Room" value={spatial.room === 0 ? "Off" : `${Math.round(spatial.room * 100)}%`}>
+              <Slider
+                size="small"
+                min={0}
+                max={1}
+                step={0.05}
+                value={spatial.room}
+                aria-label="Room"
+                getAriaValueText={(v) => `${Math.round(v * 100)} percent`}
+                onChange={(_, v) => {
+                  const next = { ...spatial, room: v as number };
+                  setSpatial(next);
+                  sendRoom(next);
+                }}
+              />
+            </Labeled>
+          </Box>
+        </>
+      )}
+      {error && (
+        <Alert severity="error" sx={{ mt: 1 }}>
+          {error}
+        </Alert>
+      )}
+    </Card>
+  );
+}
+
 export default function EffectsDialog({ channel, title, onClose }: Props) {
   const [effects, setEffects] = useState<ChannelEffects | null>(null);
   const [tab, setTab] = useState(0);
@@ -516,6 +612,14 @@ export default function EffectsDialog({ channel, title, onClose }: Props) {
             channel={channel}
             initial={effects.denoise}
             initialStrength={effects.denoise_strength_db}
+          />
+        )}
+        {effects && channel && effects.spatial && (
+          <SurroundCard
+            channel={channel}
+            initial={effects.spatial}
+            sourceChannels={effects.source_channels}
+            onReopened={() => api.channelEffects(channel).then(setEffects).catch(() => {})}
           />
         )}
         {effects && channel && tab === 0 && <EqTab channel={channel} initial={effects.eq} />}

@@ -56,6 +56,11 @@ cargo run --release -p mixey-daemon -- run --config sessions/my-session.toml --m
   through `shim/stretch_shim.cpp`, compiled by `cc`, with hand-written `extern "C"`
   declarations in `src/stretch.rs`. Do not switch to bindgen: it needs libclang, which this PC
   and some CI images lack. Every shim function is `noexcept` and catches C++ exceptions.
+- `mixey-spatial`: `Spatializer` (headphone surround) = Brown-Duda parametric head (ITD, head
+  shadow, pinna echoes) per virtual speaker + early reflections. It is a `mixey_host::Downmix`,
+  run on the *capture thread* (via `CaptureSink`), so the engine, `DriftReader` and `Pump`
+  stay stereo. Off = exact stereo passthrough / ITU fold. With `native_layout` the WASAPI host
+  opens the device's own layout (7.1); otherwise Windows folds it. PipeWire is stereo only for now.
 - `mixey-host`: `AudioHost`/`Stream` traits, `CableKind::detect`, `DriftReader` and `Pump`.
   - `DriftReader` reads a ring buffer through a 64-tap Kaiser-windowed sinc (1024 phases) at a
     ratio steered by a slow PI loop on the mean buffer fill; it primes before playing and trims

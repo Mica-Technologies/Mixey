@@ -18,8 +18,8 @@ use std::thread::{self, JoinHandle};
 
 use mixey_core::FRAME_CHANNELS;
 use mixey_host::{
-    AudioApp, AudioHost, CableKind, DeviceInfo, Direction, HostError, RenderCallback, Stream,
-    StreamConfig, rtrb,
+    AudioApp, AudioHost, CableKind, CaptureSink, ChannelPosition, DeviceInfo, Direction, HostError,
+    RenderCallback, Stream, StreamConfig,
 };
 use wasapi::{DeviceEnumerator, SampleType, StreamMode, WaveFormat};
 
@@ -129,7 +129,7 @@ impl AudioHost for WasapiHost {
         &self,
         device_id: &str,
         config: StreamConfig,
-        mut sink: rtrb::Producer<f32>,
+        mut sink: CaptureSink,
     ) -> Result<Box<dyn Stream>, HostError> {
         let id = device_id.to_owned();
         WasapiStream::spawn("mixey-capture", move |stop, ready| {
@@ -261,12 +261,23 @@ fn engine_format(sample_rate: u32) -> WaveFormat {
     )
 }
 
+/// An opened stream: client, event, and the channel layout it delivers.
+struct Opened {
+    client: wasapi::AudioClient,
+    event: wasapi::Handle,
+    channels: usize,
+    mask: u32,
+}
+
 /// Opens `device_id` for `direction`, initialised in event-driven shared mode with conversion.
+/// With `native`, a device whose own layout has more than two channels (a cable set to 7.1) is
+/// opened in that layout instead of being folded to stereo by Windows.
 fn open_client(
     device_id: &str,
     direction: Direction,
     config: StreamConfig,
-) -> Result<(wasapi::AudioClient, wasapi::Handle), HostError> {
+    native: bool,
+) -> Result<Opened, HostError> {
     let enumerator = DeviceEnumerator::new().map_err(|e| err("device enumerator", e))?;
     let device = enumerator
         .get_device(device_id)
@@ -279,36 +290,67 @@ fn open_client(
         // WASAPI counts in 100 ns units.
         buffer_duration_hns: i64::from(config.buffer_ms) * 10_000,
     };
+    let own = native
+        .then(|| client.get_mixformat().ok())
+        .flatten()
+        .filter(|f| f.get_nchannels() > 2);
+    let (format, channels, mask) = match own {
+        Some(f) => {
+            let channels = f.get_nchannels() as usize;
+            let mask = f.get_dwchannelmask();
+            let format = WaveFormat::new(
+                32,
+                32,
+                SampleType::Float,
+                config.sample_rate as usize,
+                channels,
+                Some(mask),
+            );
+            (format, channels, mask)
+        }
+        None => (engine_format(config.sample_rate), FRAME_CHANNELS, 0b11),
+    };
     client
-        .initialize_client(
-            &engine_format(config.sample_rate),
-            to_wasapi(direction),
-            mode,
-            None,
-        )
+        .initialize_client(&format, to_wasapi(direction), mode, None)
         .map_err(|e| err("initialise stream", e))?;
     let event = client
         .set_get_eventhandle()
         .map_err(|e| err("event handle", e))?;
-    Ok((client, event))
+    Ok(Opened {
+        client,
+        event,
+        channels,
+        mask,
+    })
 }
 
 fn capture_loop(
     device_id: &str,
     config: StreamConfig,
-    sink: &mut rtrb::Producer<f32>,
+    sink: &mut CaptureSink,
     stop: &AtomicBool,
     ready: &Ready,
 ) -> Result<(), HostError> {
-    let (client, event) = open_client(device_id, Direction::Capture, config)?;
+    let native = sink.native_layout && sink.downmix.is_some();
+    let Opened {
+        client,
+        event,
+        channels,
+        mask,
+    } = open_client(device_id, Direction::Capture, config, native)?;
+    if let Some(downmix) = sink.downmix.as_mut() {
+        downmix.configure(&ChannelPosition::from_mask(mask, channels));
+    }
     let capture = client
         .get_audiocaptureclient()
         .map_err(|e| err("capture client", e))?;
     let frames = client
         .get_buffer_size()
         .map_err(|e| err("buffer size", e))? as usize;
-    let bytes_per_frame = FRAME_CHANNELS * 4;
-    let mut bytes = vec![0u8; frames * bytes_per_frame];
+    let mut bytes = vec![0u8; frames * channels * 4];
+    // Device-layout samples, and the stereo they fold to (used only with a downmix).
+    let mut wide = vec![0.0f32; frames * channels];
+    let mut stereo = vec![0.0f32; frames * FRAME_CHANNELS];
     client.start_stream().map_err(|e| err("start capture", e))?;
     let _ = ready.send(Ok(frames_to_ms(frames, config)));
 
@@ -327,19 +369,31 @@ fn capture_loop(
             let (got, _info) = capture
                 .read_from_device(&mut bytes)
                 .map_err(|e| err("capture read", e))?;
-            let samples = got as usize * FRAME_CHANNELS;
-            let fit = samples.min(sink.slots());
-            let fit = fit - fit % FRAME_CHANNELS;
-            if let Ok(mut chunk) = sink.write_chunk(fit) {
-                let (a, b) = chunk.as_mut_slices();
-                let mut source = bytes[..fit * 4]
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]));
-                for slot in a.iter_mut().chain(b.iter_mut()) {
-                    *slot = source.next().unwrap_or(0.0);
+            let got = (got as usize).min(frames);
+            let samples: &[f32] = match sink.downmix.as_mut() {
+                Some(downmix) => {
+                    let wide = &mut wide[..got * channels];
+                    for (dst, c) in wide.iter_mut().zip(bytes.as_chunks::<4>().0) {
+                        *dst = f32::from_le_bytes(*c);
+                    }
+                    let out = &mut stereo[..got * FRAME_CHANNELS];
+                    downmix.process(wide, out);
+                    out
                 }
+                None => {
+                    let out = &mut stereo[..got * FRAME_CHANNELS];
+                    for (dst, c) in out.iter_mut().zip(bytes.as_chunks::<4>().0) {
+                        *dst = f32::from_le_bytes(*c);
+                    }
+                    out
+                }
+            };
+            let fit = samples.len().min(sink.producer.slots());
+            let fit = fit - fit % FRAME_CHANNELS;
+            if let Ok(mut chunk) = sink.producer.write_chunk(fit) {
+                let (a, b) = chunk.as_mut_slices();
+                a.copy_from_slice(&samples[..a.len()]);
+                b.copy_from_slice(&samples[a.len()..a.len() + b.len()]);
                 chunk.commit_all();
             }
         }
@@ -347,7 +401,6 @@ fn capture_loop(
     client.stop_stream().map_err(|e| err("stop capture", e))?;
     Ok(())
 }
-
 fn render_loop(
     device_id: &str,
     config: StreamConfig,
@@ -355,7 +408,7 @@ fn render_loop(
     stop: &AtomicBool,
     ready: &Ready,
 ) -> Result<(), HostError> {
-    let (client, event) = open_client(device_id, Direction::Render, config)?;
+    let Opened { client, event, .. } = open_client(device_id, Direction::Render, config, false)?;
     let render = client
         .get_audiorenderclient()
         .map_err(|e| err("render client", e))?;

@@ -1,0 +1,15 @@
+[package]
+name = "mixey-spatial"
+description = "Mixey headphone surround: virtual speakers through a parametric head model"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+serde = ["dep:serde"]
+
+[dependencies]
+mixey-core.workspace = true
+mixey-host.workspace = true
+serde = { version = "1.0.229", features = ["derive"], optional = true }

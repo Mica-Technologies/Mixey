@@ -13,6 +13,7 @@ mixey-denoise.workspace = true
 mixey-dsp = { workspace = true, features = ["serde"] }
 mixey-host.workspace = true
 mixey-presets.workspace = true
+mixey-spatial = { workspace = true, features = ["serde"] }
 mixey-voice = { workspace = true, features = ["serde"] }
 serde = { version = "1.0.229", features = ["derive"] }
 toml = "1.2.3"

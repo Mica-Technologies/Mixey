@@ -200,6 +200,11 @@ fn run(host: &dyn AudioHost, config: &SessionConfig, seconds: Option<u64>) -> Re
         } else {
             input.effects.join(" -> ")
         };
+        let how = if input.source_channels > 2 {
+            format!("{how}, {} channels", input.source_channels)
+        } else {
+            how.to_string()
+        };
         println!(
             "  {:<5} <- {} ({how}); {effects}; about {:.0} ms to the {} mix",
             input.channel,

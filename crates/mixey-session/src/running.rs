@@ -7,10 +7,11 @@ use anyhow::{Context, Result, anyhow};
 use mixey_core::{Engine, EngineConfig, EngineControl, FRAME_CHANNELS};
 use mixey_dsp::EqSettings;
 use mixey_host::{
-    AudioHost, DeviceInfo, DriftReader, DriftStats, Pump, PumpInput, PumpOutput, PumpStats, Stream,
-    StreamConfig, rtrb::RingBuffer,
+    AudioHost, CaptureSink, DeviceInfo, DriftReader, DriftStats, Pump, PumpInput, PumpOutput,
+    PumpStats, Stream, StreamConfig, rtrb::RingBuffer,
 };
 use mixey_presets::{ChannelPreset, DenoiseChoice, Preset, parse_apo};
+use mixey_spatial::Spatializer;
 use mixey_voice::{VoiceControl, VoiceSettings};
 use serde::Serialize;
 
@@ -69,6 +70,11 @@ pub struct InputSummary {
     /// The device's platform id (to match apps pinned to it).
     pub device_id: String,
     pub loopback: bool,
+    /// Channels the device delivers to Mixey (2, or 6/8 for surround opened in its own layout).
+    pub source_channels: u32,
+    /// Whether the device was opened in its own layout for surround (instead of the OS folding
+    /// it to stereo). Turning surround on for an input opened without it needs a restart.
+    pub native_layout: bool,
     pub effects: Vec<String>,
     /// Estimated time from the input device to the master output.
     pub latency_ms: f32,
@@ -167,11 +173,24 @@ impl RunningSession {
         let mut warnings = Vec::new();
         let mut channel_controls = Vec::new();
         let mut effect_lists = Vec::new();
+        // Headphone surround per input (not the mic), handed to the capture stream below.
+        let mut spatializers = Vec::new();
         for input in &plan.inputs {
             let name = CHANNELS[input.channel];
             let settings = channel_settings(config, preset.as_ref(), name, &mut warnings)?;
-            let chain = build_chain(&settings, name == "mic", SAMPLE_RATE);
-            let labels = chain.labels();
+            let mut chain = build_chain(&settings, name == "mic", SAMPLE_RATE);
+            let mut labels = chain.labels();
+            if name == "mic" {
+                spatializers.push(None);
+            } else {
+                let spatial = settings.spatial.unwrap_or_default();
+                let (spatializer, spatial_control) = Spatializer::new(spatial, SAMPLE_RATE);
+                if spatial.enabled {
+                    labels.insert(0, "surround".to_owned());
+                }
+                chain.controls.spatial = Some(spatial_control);
+                spatializers.push(Some((spatializer, spatial.enabled)));
+            }
             channel_controls.push((input.channel, chain.controls.clone()));
             for stage in chain.stages {
                 engine
@@ -238,7 +257,10 @@ impl RunningSession {
         let mut streams: Vec<(String, Box<dyn Stream>)> = Vec::new();
         let mut input_stats = Vec::new();
         let mut pump_inputs = Vec::new();
-        for (input, &target) in plan.inputs.iter().zip(&input_targets) {
+        let mut source_channels = Vec::new();
+        let mut native_layouts = Vec::new();
+        for ((input, &target), spatial) in plan.inputs.iter().zip(&input_targets).zip(spatializers)
+        {
             let (tx, rx) = RingBuffer::new(SAMPLE_RATE as usize * FRAME_CHANNELS);
             let reader = DriftReader::new(rx, target, SAMPLE_RATE);
             input_stats.push((input.channel, reader.stats()));
@@ -246,9 +268,25 @@ impl RunningSession {
                 channel: input.channel,
                 reader,
             });
+            // Surround opens the device in its own layout (7.1) only when it is on at start.
+            native_layouts.push(spatial.as_ref().is_some_and(|(_, enabled)| *enabled));
+            let (sink, spatial_control) = match spatial {
+                Some((spatializer, enabled)) => {
+                    let control = spatializer.control().clone();
+                    let sink = CaptureSink {
+                        producer: tx,
+                        downmix: Some(Box::new(spatializer)),
+                        native_layout: enabled,
+                    };
+                    (sink, Some(control))
+                }
+                None => (CaptureSink::stereo(tx), None),
+            };
             let stream = host
-                .start_capture(&input.device.id, stream_config, tx)
+                .start_capture(&input.device.id, stream_config, sink)
                 .with_context(|| format!("opening {}", input.device.name))?;
+            // Known once the stream has opened (the capture thread reports its layout).
+            source_channels.push(spatial_control.map_or(2, |c| c.source_channels()));
             streams.push((input.device.name.clone(), stream));
         }
 
@@ -301,16 +339,23 @@ impl RunningSession {
             .iter()
             .zip(effect_lists)
             .zip(input_targets)
-            .map(|((input, (effects, effect_ms)), target)| InputSummary {
-                channel: CHANNELS[input.channel].to_owned(),
-                device: input.device.name.clone(),
-                device_id: input.device.id.clone(),
-                loopback: input.loopback,
-                effects,
-                latency_ms: frames_ms(target + DriftReader::FILTER_DELAY_FRAMES)
-                    + base_ms
-                    + effect_ms,
-            })
+            .zip(source_channels.into_iter().zip(native_layouts))
+            .map(
+                |(((input, (effects, effect_ms)), target), (source_channels, native_layout))| {
+                    InputSummary {
+                        channel: CHANNELS[input.channel].to_owned(),
+                        device: input.device.name.clone(),
+                        device_id: input.device.id.clone(),
+                        loopback: input.loopback,
+                        source_channels,
+                        native_layout,
+                        effects,
+                        latency_ms: frames_ms(target + DriftReader::FILTER_DELAY_FRAMES)
+                            + base_ms
+                            + effect_ms,
+                    }
+                },
+            )
             .collect();
         let mut outputs = vec![OutputSummary {
             mix: MIXES[plan.master.mix].to_owned(),

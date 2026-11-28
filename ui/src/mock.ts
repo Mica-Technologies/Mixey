@@ -6,6 +6,7 @@ import type {
   GateSettings,
   SessionConfig,
   SessionSummary,
+  SpatialSettings,
   Status,
   VoiceSettings,
 } from "./api";
@@ -79,6 +80,12 @@ const state = {
   eq: CH.map((): EqSettings => ({ preamp_db: 0, bands: [] })),
   denoise: ["off", "off", "off", "off", "rnnoise"] as string[],
   denoiseStrength: [100, 100, 100, 100, 100],
+  spatial: [
+    { enabled: true, room: 0.35 },
+    { enabled: false, room: 0.35 },
+    { enabled: false, room: 0.35 },
+    { enabled: false, room: 0.35 },
+  ] as SpatialSettings[],
   gate: {
     enabled: true,
     threshold_db: -45,
@@ -110,6 +117,7 @@ state.eq[4] = {
 
 function liveEffects(i: number): string[] {
   const out: string[] = [];
+  if (i < 4 && state.spatial[i].enabled) out.push("surround");
   if (state.denoise[i] === "rnnoise") out.push("RNNoise");
   if (state.denoise[i] === "deepfilternet") out.push("DeepFilterNet");
   if (i === 4 && state.gate.enabled) out.push("gate");
@@ -127,6 +135,8 @@ function makeSummary(c: SessionConfig): SessionSummary {
       device: name(id),
       device_id: id,
       loopback: devices.find((d) => d.id === id)?.direction === "render",
+      source_channels: channel === "game" ? 8 : 2,
+      native_layout: channel === "game",
       effects: channel === "mic" ? ["RNNoise", "gate", "voice (off)", "EQ", "compressor", "limiter"] : [],
       latency_ms: channel === "mic" ? 61 : 51,
     })),
@@ -238,8 +248,13 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
           gate: i === 4 ? state.gate : null,
           compressor: i === 4 ? state.compressor : null,
           limiter: i === 4,
+          spatial: i === 4 ? null : state.spatial[i],
+          source_channels: i === 0 ? 8 : 2,
         };
       }
+      case "set_spatial":
+        state.spatial[ch(args.channel)] = args.spatial as SpatialSettings;
+        return null;
       case "set_denoise":
         state.denoise[ch(args.channel)] = args.mode as string;
         if (typeof args.strengthDb === "number") state.denoiseStrength[ch(args.channel)] = args.strengthDb;

@@ -7,6 +7,7 @@ use mixey_dsp::{
     Limiter, ParametricEq,
 };
 use mixey_presets::{ChannelPreset, DenoiseChoice};
+use mixey_spatial::SpatialControl;
 use mixey_voice::{VoiceChanger, VoiceControl, VoiceSettings};
 
 /// A built effect, ready to be pushed into the engine.
@@ -26,12 +27,18 @@ pub struct ChannelControls {
     pub voice: Option<VoiceControl>,
     pub compressor: Option<CompressorControl>,
     pub limiter: bool,
+    /// Headphone surround, on every channel but the mic. It runs on the capture thread before
+    /// the chain, so the session sets it, not `build_chain`.
+    pub spatial: Option<SpatialControl>,
 }
 
 impl ChannelControls {
     /// Names of the effects that currently change the sound, in chain order.
     pub fn active_effects(&self) -> Vec<String> {
         let mut out = Vec::new();
+        if self.spatial.as_ref().is_some_and(|s| s.enabled()) {
+            out.push("surround".to_owned());
+        }
         match self.denoise.mode() {
             DenoiseMode::Off => {}
             DenoiseMode::Rnnoise => out.push("RNNoise".to_owned()),
@@ -170,6 +177,7 @@ pub fn build_chain(preset: &ChannelPreset, mic: bool, sample_rate: u32) -> Chain
             voice,
             compressor,
             limiter,
+            spatial: None,
         },
     }
 }
@@ -220,6 +228,7 @@ mod tests {
             eq: Some(EqSettings::ten_band_flat()),
             compressor: Some(CompressorSettings::default()),
             limiter_ceiling_db: Some(-1.0),
+            spatial: None,
         };
         let chain = build_chain(&preset, true, 48_000);
         assert_eq!(

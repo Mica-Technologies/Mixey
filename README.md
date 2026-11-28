@@ -23,6 +23,7 @@ asks you to sign in.
 - [Command-line reference](#command-line-reference)
 - [Presets](#presets)
 - [Importing headphone EQ from AutoEQ](#importing-headphone-eq-from-autoeq)
+- [Headphone surround](#headphone-surround)
 - [Linux](#linux)
 - [Latency and CPU](#latency-and-cpu)
 - [Roadmap](#roadmap)
@@ -68,7 +69,7 @@ Mixey aims to give you the same everyday tools:
 | Voice changer | Deeper or higher voice that still sounds human, chipmunk, monster, robot, radio, echo; switch live | Done (command line) |
 | Stronger noise suppression | DeepFilterNet3, for hiss, keyboard clicks and voices in the background; strength adjustable | Done |
 | Linux (PipeWire) | Mixey's own virtual devices with no driver needed | Built; awaiting testing on a real desktop |
-| Spatial audio | Virtual surround for headphones | Planned (later) |
+| Headphone surround | Virtual 7.1 for headphones, on Game, Chat, Media or Aux | Done on Windows; Linux places stereo only |
 | Mixey's own Windows driver | Named "Mixey" devices without a third-party cable | Planned (separate track) |
 
 ## How it works
@@ -339,6 +340,35 @@ makeup_db = 4.0
 `band_pass`. Each band has `freq_hz`, `q` (default 0.707) and `gain_db` (used by peaking and
 shelves), and can be switched off with `enabled = false`.
 
+## Headphone surround
+
+Turn on **Headphone surround** in a channel's effects (Game is the usual one). Each channel of
+the source becomes a virtual speaker around you: front left and right, centre, sides and backs.
+Footsteps behind you sound behind you, in any headset.
+
+**For real 7.1 from a game** the cable it plays to must carry 7.1:
+
+1. Windows Sound settings, **More sound settings**, **Playback** tab.
+2. Select the cable (for example **CABLE Input**), **Configure**, choose **7.1 Surround**, finish.
+3. In the game, pick 7.1 (or "home theater") output.
+
+Mixey then opens the cable in 7.1 instead of letting Windows fold it to stereo; the effects dialog
+says "Receiving 7.1 sound". With a stereo source, you hear its left and right as two speakers in
+front of you, which is still more natural on headphones than plain stereo.
+
+How it works: a parametric head model (Brown and Duda's structural model: a spherical head for
+timing and level between the ears, head shadow, pinna reflections for front and back), a gentle
+treble cut behind you, and a few early room reflections (the **Room** slider). It uses no
+measured data, adds no delay, and costs about 1.3% of one core for full 7.1. On Linux, Mixey
+currently takes stereo from PipeWire, so surround places two front speakers there.
+
+In a session file:
+
+```toml
+[channels.game]
+spatial = { enabled = true, room = 0.35 }
+```
+
 ## Voice changer
 
 Mixey can change your voice live, on the mic channel, before Discord or your stream hears it.
@@ -473,7 +503,8 @@ clang`, plus the desktop app's WebKitGTK packages (see the CI workflow).
 7. **Linux** through PipeWire: written, with Mixey's own virtual devices; needs testing on a real
    desktop.
 8. **Mixey's own Windows driver** (separate track).
-9. **Spatial audio** for headphones.
+9. **Headphone surround:** done on Windows (7.1, 5.1 or stereo sources, parametric head model,
+   room). Next: 7.1 input on Linux, and measured head responses as an option.
 ## FAQ
 
 **Do I need SteelSeries hardware or software?** No. Mixey works with any audio device and does
@@ -514,12 +545,13 @@ release. Nothing is published until the draft is reviewed and published by hand.
 |---|---|
 | `crates/mixey-core` | The engine: channels, routing matrix, balance, lock-free controls, meters |
 | `crates/mixey-dsp` | Parametric EQ (RBJ biquads), noise gate, compressor, limiter |
-| `crates/mixey-denoise` | Noise suppression (RNNoise via the pure-Rust `nnnoiseless`) |
+| `crates/mixey-denoise` | Noise suppression (RNNoise via the pure-Rust `nnnoiseless`, and DeepFilterNet) |
 | `crates/mixey-presets` | Preset files (TOML) and Equalizer APO / AutoEQ import |
 | `crates/mixey-voice` | Voice changer; vendors Signalsmith Stretch (MIT) behind a small C++ shim |
+| `crates/mixey-spatial` | Headphone surround: virtual speakers through a parametric head model |
 | `crates/mixey-host` | Operating-system boundary: device and stream traits, cable detection, block pump |
 | `crates/mixey-host-win` | Windows audio (WASAPI shared mode, event-driven) |
-| `crates/mixey-host-pw` | Linux audio through PipeWire (planned) |
+| `crates/mixey-host-pw` | Linux audio through PipeWire (written; untested on a real desktop) |
 | `crates/mixey-session` | Sessions as a library: device wiring, effect chains, a controllable running engine |
 | `crates/mixey-daemon` | The `mixey` command-line program |
 | `ui/` | The desktop app: React + MUI front end (`src/`) and the Tauri shell that runs the engine (`src-tauri/`) |

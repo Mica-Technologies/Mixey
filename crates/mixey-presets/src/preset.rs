@@ -34,6 +34,7 @@ use std::fmt;
 use std::path::Path;
 
 use mixey_dsp::{CompressorSettings, EqSettings, GateSettings};
+use mixey_spatial::SpatialSettings;
 use mixey_voice::VoiceSpec;
 use serde::{Deserialize, Serialize};
 
@@ -75,6 +76,9 @@ pub struct ChannelPreset {
     /// Peak ceiling for a final limiter, in dBFS (for example -1.0).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limiter_ceiling_db: Option<f32>,
+    /// Headphone surround: `{ enabled = true, room = 0.35 }`. Not for the mic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spatial: Option<SpatialSettings>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

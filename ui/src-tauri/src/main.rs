@@ -19,6 +19,7 @@ use mixey_session::{
     CHANNELS, Latency, RunningSession, SessionConfig, SessionSummary, Status, channel_index,
     mix_index,
 };
+use mixey_spatial::SpatialSettings;
 use mixey_voice::{VoiceSettings, VoiceSpec, VoiceStyle};
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
@@ -454,6 +455,10 @@ struct ChannelEffects {
     gate: Option<GateSettings>,
     compressor: Option<CompressorSettings>,
     limiter: bool,
+    /// Headphone surround (`None` on the mic).
+    spatial: Option<SpatialSettings>,
+    /// Channels the device delivers: 2 for a stereo source, 6 or 8 for real surround.
+    source_channels: u32,
 }
 
 #[tauri::command(async)]
@@ -471,6 +476,8 @@ fn channel_effects(state: State<'_, AppState>, channel: String) -> CommandResult
             gate: c.gate.as_ref().map(|g| g.settings()),
             compressor: c.compressor.as_ref().map(|g| g.settings()),
             limiter: c.limiter,
+            spatial: c.spatial.as_ref().map(|sp| sp.settings()),
+            source_channels: c.spatial.as_ref().map_or(2, |sp| sp.source_channels()),
         })
     })
 }
@@ -491,6 +498,55 @@ fn set_eq(
     remember(&app, &state, |c| {
         c.channels.entry(channel).or_default().eq = Some(eq);
     })
+}
+
+/// Turns headphone surround on or off (and sets its room) for a channel. If the input was
+/// opened without surround, the audio restarts so the device can be opened in its own layout
+/// (7.1); the new summary is returned then.
+#[tauri::command(async)]
+fn set_spatial(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    channel: String,
+    spatial: SpatialSettings,
+) -> CommandResult<Option<SessionSummary>> {
+    let index = channel_index(&channel).map_err(text)?;
+    let reopen = with_session(&state, |s| {
+        let c = s.controls(index).ok_or("that channel has no input")?;
+        let control = c
+            .spatial
+            .as_ref()
+            .ok_or("surround is not available on the mic")?;
+        control.set(spatial);
+        let opened_native = s
+            .summary()
+            .inputs
+            .iter()
+            .any(|i| i.channel == CHANNELS[index] && i.native_layout);
+        Ok(spatial.enabled && !opened_native)
+    })?;
+    remember(&app, &state, |c| {
+        c.channels.entry(channel).or_default().spatial = Some(spatial);
+    })?;
+    if !reopen {
+        return Ok(None);
+    }
+    let config = state.config.lock().map_err(text)?.clone();
+    let mut slot = state.session.lock().map_err(text)?;
+    *slot = None;
+    let host = platform_host()?;
+    match RunningSession::start(host.as_ref(), &config) {
+        Ok(session) => {
+            let summary = session.summary().clone();
+            *slot = Some(session);
+            Ok(Some(summary))
+        }
+        Err(e) => {
+            let message = format!("Could not restart the audio for surround: {e:#}");
+            *state.recovering.lock().map_err(text)? = Some(message.clone());
+            Err(message)
+        }
+    }
 }
 
 fn denoise_name(mode: DenoiseMode) -> &'static str {
@@ -715,6 +771,11 @@ fn save_preset(
                     .map(|k| k.settings())
                     .filter(|k| k.enabled),
                 limiter_ceiling_db: c.limiter.then_some(-1.0),
+                spatial: c
+                    .spatial
+                    .as_ref()
+                    .map(|s| s.settings())
+                    .filter(|s| s.enabled),
             };
             if section != mixey_presets::ChannelPreset::default() {
                 preset.channels.insert((*channel).to_owned(), section);
@@ -1144,6 +1205,7 @@ fn main() {
             devices,
             presets,
             load_config,
+            set_spatial,
             low_latency,
             set_low_latency,
             start,

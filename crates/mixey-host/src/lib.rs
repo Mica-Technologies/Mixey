@@ -84,20 +84,99 @@ pub struct StreamConfig {
     pub buffer_ms: u32,
 }
 
+/// Where a captured channel's speaker sits, from the device's channel mask or positions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelPosition {
+    FrontLeft,
+    FrontRight,
+    FrontCenter,
+    Lfe,
+    BackLeft,
+    BackRight,
+    SideLeft,
+    SideRight,
+    BackCenter,
+    /// Anything else (height speakers, unknown): mixed in without a direction.
+    Other,
+}
+
+impl ChannelPosition {
+    /// Positions for a WAVEFORMATEXTENSIBLE-style channel mask, in channel order. Channels beyond
+    /// the mask's bits are `Other`.
+    pub fn from_mask(mask: u32, channels: usize) -> Vec<ChannelPosition> {
+        // Bit order of SPEAKER_FRONT_LEFT .. SPEAKER_SIDE_RIGHT.
+        const BITS: [ChannelPosition; 11] = [
+            ChannelPosition::FrontLeft,
+            ChannelPosition::FrontRight,
+            ChannelPosition::FrontCenter,
+            ChannelPosition::Lfe,
+            ChannelPosition::BackLeft,
+            ChannelPosition::BackRight,
+            ChannelPosition::Other, // front left of centre
+            ChannelPosition::Other, // front right of centre
+            ChannelPosition::BackCenter,
+            ChannelPosition::SideLeft,
+            ChannelPosition::SideRight,
+        ];
+        let mut out: Vec<ChannelPosition> = (0..32)
+            .filter(|bit| mask & (1 << bit) != 0)
+            .map(|bit| BITS.get(bit).copied().unwrap_or(ChannelPosition::Other))
+            .take(channels)
+            .collect();
+        if out.is_empty() && channels == 2 {
+            out = vec![ChannelPosition::FrontLeft, ChannelPosition::FrontRight];
+        }
+        out.resize(channels, ChannelPosition::Other);
+        out
+    }
+}
+
+/// Folds a multichannel capture into the engine's stereo on the capture thread (for example a
+/// headphone surround virtualizer). Must not allocate, lock or block in `process`.
+pub trait Downmix: Send {
+    /// Called on the stream thread once the device's layout is known, before any audio.
+    fn configure(&mut self, positions: &[ChannelPosition]);
+    /// `input` holds interleaved frames of the configured channel count; `out` receives the
+    /// same number of frames as interleaved stereo.
+    fn process(&mut self, input: &[f32], out: &mut [f32]);
+}
+
+/// Where a capture stream delivers its audio.
+pub struct CaptureSink {
+    /// Interleaved stereo samples; samples that do not fit are dropped.
+    pub producer: rtrb::Producer<f32>,
+    /// Applied to every packet before it reaches `producer`.
+    pub downmix: Option<Box<dyn Downmix>>,
+    /// Open the device in its own channel layout (for example 7.1) and let `downmix` fold it,
+    /// instead of letting the OS fold it to stereo. Ignored without a `downmix`.
+    pub native_layout: bool,
+}
+
+impl CaptureSink {
+    /// A plain stereo capture, as before downmixing existed.
+    pub fn stereo(producer: rtrb::Producer<f32>) -> Self {
+        Self {
+            producer,
+            downmix: None,
+            native_layout: false,
+        }
+    }
+}
+
 /// Fills an output buffer of interleaved stereo samples. Runs on the audio thread.
 pub type RenderCallback = Box<dyn FnMut(&mut [f32]) + Send>;
 
 pub trait AudioHost {
     fn devices(&self) -> Result<Vec<DeviceInfo>, HostError>;
 
-    /// Records from `device_id`, pushing interleaved stereo samples into `sink`. Samples that do
-    /// not fit are dropped. `device_id` may be a playback device: the stream then records what
-    /// is played to it (loopback), and delivers nothing while it is idle.
+    /// Records from `device_id` into `sink` as interleaved stereo. `device_id` may be a
+    /// playback device: the stream then records what is played to it (loopback), and delivers
+    /// nothing while it is idle.
     fn start_capture(
         &self,
         device_id: &str,
         config: StreamConfig,
-        sink: rtrb::Producer<f32>,
+        sink: CaptureSink,
     ) -> Result<Box<dyn Stream>, HostError>;
 
     /// Plays to `device_id`, asking `source` for each buffer.
@@ -134,4 +213,41 @@ pub fn find_device<'a>(
     candidates()
         .find(|d| d.id == query)
         .or_else(|| candidates().find(|d| d.name.to_lowercase().contains(&query_lower)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ChannelPosition::*;
+    use super::*;
+
+    #[test]
+    fn masks_map_to_positions() {
+        // KSAUDIO_SPEAKER_7POINT1_SURROUND
+        assert_eq!(
+            ChannelPosition::from_mask(0x63F, 8),
+            vec![
+                FrontLeft,
+                FrontRight,
+                FrontCenter,
+                Lfe,
+                BackLeft,
+                BackRight,
+                SideLeft,
+                SideRight
+            ]
+        );
+        // 5.1 (side variant)
+        assert_eq!(
+            ChannelPosition::from_mask(0x60F, 6),
+            vec![FrontLeft, FrontRight, FrontCenter, Lfe, SideLeft, SideRight]
+        );
+        assert_eq!(
+            ChannelPosition::from_mask(0, 2),
+            vec![FrontLeft, FrontRight]
+        );
+        assert_eq!(
+            ChannelPosition::from_mask(0x3, 3),
+            vec![FrontLeft, FrontRight, Other]
+        );
+    }
 }

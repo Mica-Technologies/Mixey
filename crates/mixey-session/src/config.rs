@@ -147,6 +147,9 @@ impl SessionConfig {
             if over.limiter_ceiling_db.is_some() {
                 settings.limiter_ceiling_db = over.limiter_ceiling_db;
             }
+            if over.spatial.is_some() {
+                settings.spatial = over.spatial;
+            }
         }
         settings
     }
