@@ -496,6 +496,12 @@ cargo build --release          # builds target/release/mixey(.exe)
 cargo test --workspace         # runs the test suite
 ```
 
+### Releases
+
+Pushing a version tag (`v0.1.0`) runs the Release workflow, which builds the Windows installers
+(.exe and .msi) and Linux packages (.deb and .AppImage) and attaches them to a **draft** GitHub
+release. Nothing is published until the draft is reviewed and published by hand.
+
 ### Repository layout
 
 | Path | Purpose |
