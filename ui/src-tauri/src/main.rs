@@ -902,14 +902,54 @@ fn resume_last_session(app: &AppHandle) {
 /// How often the watchdog checks the session and retries a lost device.
 const WATCHDOG_PERIOD: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// Restarts the session when the saved setup now resolves to different devices: for example
+/// the Windows default output changed (headset plugged in) and the session uses "default".
+fn follow_device_changes(state: &State<'_, AppState>) {
+    if state.recovering.lock().map(|r| r.is_some()).unwrap_or(true) {
+        return;
+    }
+    let config = match state.config.lock() {
+        Ok(c) => c.clone(),
+        Err(_) => return,
+    };
+    let Ok(host) = platform_host() else { return };
+    let Ok(devices) = host.devices() else { return };
+    let Ok(mut slot) = state.session.lock() else {
+        return;
+    };
+    if !slot
+        .as_ref()
+        .is_some_and(|s| s.devices_changed(&config, &devices))
+    {
+        return;
+    }
+    // Release the old devices first, then open the new ones.
+    *slot = None;
+    match RunningSession::start(host.as_ref(), &config) {
+        Ok(session) => *slot = Some(session),
+        Err(e) => {
+            if let Ok(mut recovering) = state.recovering.lock() {
+                *recovering = Some(format!(
+                    "Your devices changed and Mixey could not switch: {e:#}"
+                ));
+            }
+        }
+    }
+}
+
 /// Keeps audio going when a device disappears (a wireless headset sleeping, a USB unplug): the
 /// session is released and retried until its devices are back. Stop cancels the retrying.
 fn spawn_watchdog(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
+        let mut tick: u32 = 0;
         loop {
             std::thread::sleep(WATCHDOG_PERIOD);
+            tick = tick.wrapping_add(1);
             let state = app.state::<AppState>();
+            if tick.is_multiple_of(3) {
+                follow_device_changes(&state);
+            }
             // A stopped device ends the session; remember why and release the rest.
             let lost = state.session.lock().ok().and_then(|mut slot| {
                 let error = slot.as_ref().and_then(RunningSession::error)?;

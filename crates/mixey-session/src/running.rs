@@ -7,7 +7,7 @@ use anyhow::{Context, Result, anyhow};
 use mixey_core::{Engine, EngineConfig, EngineControl, FRAME_CHANNELS};
 use mixey_dsp::EqSettings;
 use mixey_host::{
-    AudioHost, DriftReader, DriftStats, Pump, PumpInput, PumpOutput, PumpStats, Stream,
+    AudioHost, DeviceInfo, DriftReader, DriftStats, Pump, PumpInput, PumpOutput, PumpStats, Stream,
     rtrb::RingBuffer,
 };
 use mixey_presets::{ChannelPreset, DenoiseChoice, Preset, parse_apo};
@@ -86,6 +86,8 @@ pub struct InputSummary {
 pub struct OutputSummary {
     pub mix: String,
     pub device: String,
+    /// The device's platform id.
+    pub device_id: String,
     /// The output whose clock drives the engine.
     pub master: bool,
     /// Extra time on top of the input latency (secondary outputs only).
@@ -296,12 +298,14 @@ impl RunningSession {
         let mut outputs = vec![OutputSummary {
             mix: MIXES[plan.master.mix].to_owned(),
             device: plan.master.device.name.clone(),
+            device_id: plan.master.device.id.clone(),
             master: true,
             extra_latency_ms: 0.0,
         }];
         outputs.extend(plan.secondary.iter().map(|o| OutputSummary {
             mix: MIXES[o.mix].to_owned(),
             device: o.device.name.clone(),
+            device_id: o.device.id.clone(),
             master: false,
             extra_latency_ms: secondary_ms,
         }));
@@ -345,6 +349,31 @@ impl RunningSession {
     /// Runs a live command (`vol game 0.5`, `voice deep`, ...).
     pub fn command(&self, line: &str) -> Result<Reply> {
         apply_command(line, &self.control, self.voice())
+    }
+
+    /// Whether config, resolved against the devices present now, would open different devices
+    /// than this session has open (for example after the system default output changed).
+    pub fn devices_changed(&self, config: &SessionConfig, devices: &[DeviceInfo]) -> bool {
+        let Ok(plan) = config::plan(config, devices) else {
+            // Cannot be resolved right now (a device is missing): not a reason to restart.
+            return false;
+        };
+        let inputs_changed = plan.inputs.iter().any(|i| {
+            !self
+                .summary
+                .inputs
+                .iter()
+                .any(|s| s.channel == CHANNELS[i.channel] && s.device_id == i.device.id)
+        });
+        let outputs = std::iter::once(&plan.master).chain(&plan.secondary);
+        let outputs_changed = outputs.into_iter().any(|o| {
+            !self
+                .summary
+                .outputs
+                .iter()
+                .any(|s| s.mix == MIXES[o.mix] && s.device_id == o.device.id)
+        });
+        inputs_changed || outputs_changed
     }
 
     /// The first device that stopped, if any.
