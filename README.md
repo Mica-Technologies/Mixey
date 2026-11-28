@@ -442,6 +442,9 @@ clang`, plus the desktop app's WebKitGTK packages (see the CI workflow).
   is flat across the audible range.
 - Input to the headset takes roughly 50 ms (buffer, engine block, device buffer); `mixey run`
   prints the estimate for each path. Extra outputs such as the virtual mic add about 40 ms.
+- **Low latency** (Settings, or `latency = "low"` in a session file) asks devices for 10 ms
+  buffers and keeps 15 ms drift buffers: about 35 ms from input to headset. It needs a system that
+  keeps up; if you hear crackles, switch back.
 - RNNoise adds a constant 10 ms on any channel that uses it. The gate, EQ, compressor and limiter
   add no delay.
 - Noise suppression, per channel, measured on one core of a desktop CPU: RNNoise (**Light**)
@@ -455,7 +458,7 @@ clang`, plus the desktop app's WebKitGTK packages (see the CI workflow).
 1. **Effects and presets:** done (EQ, gate, compressor, limiter, presets, AutoEQ import).
 2. **Noise suppression:** done (RNNoise and DeepFilterNet, on any channel, switchable live).
 3. **Everyday Windows use:** done: several channels and outputs at once, loopback inputs,
-   clock-drift correction, session files, live commands, per-app routing. Next: lower latency.
+   clock-drift correction, session files, live commands, per-app routing, a low-latency mode.
 4. **Desktop app:** done (Tauri, Material design: strips, meters, mix slider, voice picker, EQ
    editor, noise suppression, gate and compressor, device setup, per-app routing, tray,
    everything remembered, your own presets, start at sign-in, Windows installer build). Next:

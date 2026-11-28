@@ -439,7 +439,14 @@ export default function App() {
         onClose={() => setEffectsFor(null)}
       />
 
-      <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <SettingsDialog
+        open={settingsOpen}
+        onClose={() => {
+          setSettingsOpen(false);
+          // The latency setting restarts the audio; show the new figures.
+          api.summary().then((s) => s && setSummary(s)).catch(() => {});
+        }}
+      />
 
       <VoiceDialog open={voiceOpen} onClose={() => setVoiceOpen(false)} current={status?.voice ?? null} />
 

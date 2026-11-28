@@ -109,6 +109,12 @@ pub fn target_for(device_id: &str) -> Option<&str> {
     }
 }
 
+/// PipeWire's `node.latency` value (`frames/rate`) for a buffer of `buffer_ms`.
+pub fn node_latency(sample_rate: u32, buffer_ms: u32) -> String {
+    let frames = (u64::from(sample_rate) * u64::from(buffer_ms) / 1000).max(32);
+    format!("{frames}/{sample_rate}")
+}
+
 /// Groups `(stream node id, app name)` pairs into one app per name, ids joined with commas.
 pub fn group_streams(streams: impl IntoIterator<Item = (u32, String)>) -> Vec<AudioApp> {
     let mut by_name: BTreeMap<String, AudioApp> = BTreeMap::new();
@@ -241,6 +247,13 @@ mod tests {
         assert_eq!(apps[1].id, "41,57");
         assert_eq!(stream_ids("41,57").unwrap(), vec![41, 57]);
         assert!(stream_ids("firefox").is_err());
+    }
+
+    #[test]
+    fn latency_is_frames_over_rate() {
+        assert_eq!(node_latency(48_000, 10), "480/48000");
+        assert_eq!(node_latency(48_000, 20), "960/48000");
+        assert_eq!(node_latency(48_000, 0), "32/48000");
     }
 
     #[test]

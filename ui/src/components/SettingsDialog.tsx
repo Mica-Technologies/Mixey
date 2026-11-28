@@ -16,11 +16,13 @@ import Divider from "@mui/material/Divider";
 
 function Setting({
   checked,
+  disabled,
   onChange,
   title,
   help,
 }: {
   checked: boolean;
+  disabled?: boolean;
   onChange: (v: boolean) => void;
   title: string;
   help: string;
@@ -28,7 +30,9 @@ function Setting({
   return (
     <div>
       <FormControlLabel
-        control={<Switch checked={checked} onChange={(e) => onChange(e.target.checked)} />}
+        control={
+          <Switch checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+        }
         label={title}
       />
       <Typography variant="body2" color="text.secondary" sx={{ ml: 6 }}>
@@ -40,12 +44,15 @@ function Setting({
 
 export default function SettingsDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [lowLatency, setLowLatency] = useState(false);
+  const [switching, setSwitching] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setError(null);
     api.getSettings().then(setSettings).catch((e) => setError(errorText(e)));
+    api.lowLatency().then(setLowLatency).catch(() => {});
   }, [open]);
 
   const change = async (patch: Partial<AppSettings>) => {
@@ -57,6 +64,19 @@ export default function SettingsDialog({ open, onClose }: { open: boolean; onClo
     } catch (e) {
       setError(errorText(e));
       setSettings(await api.getSettings().catch(() => settings));
+    }
+  };
+
+  const changeLatency = async (low: boolean) => {
+    setLowLatency(low);
+    setSwitching(true);
+    try {
+      await api.setLowLatency(low);
+    } catch (e) {
+      setError(errorText(e));
+      setLowLatency(await api.lowLatency().catch(() => !low));
+    } finally {
+      setSwitching(false);
     }
   };
 
@@ -77,6 +97,13 @@ export default function SettingsDialog({ open, onClose }: { open: boolean; onClo
               onChange={(v) => change({ resume_on_launch: v })}
               title="Start audio when Mixey opens"
               help="Picks up your last setup automatically: devices, levels and effects."
+            />
+            <Setting
+              checked={lowLatency}
+              disabled={switching}
+              onChange={changeLatency}
+              title="Low latency"
+              help="Cuts Mixey's delay to about 35 ms instead of 50 ms, which helps when you hear yourself or talk while gaming. If you hear crackles, turn it off. Audio restarts briefly when you change it."
             />
             <Divider />
             <Typography variant="overline" color="text.secondary">

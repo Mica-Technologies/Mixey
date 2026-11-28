@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex, Once, OnceLock, mpsc};
 use std::thread::{self, JoinHandle};
 
 use mixey_core::FRAME_CHANNELS;
-use mixey_host::{AudioApp, AudioHost, DeviceInfo, HostError, RenderCallback, Stream, rtrb};
+use mixey_host::{
+    AudioApp, AudioHost, DeviceInfo, HostError, RenderCallback, Stream, StreamConfig, rtrb,
+};
 use pipewire as pw;
 use pw::properties::properties;
 use pw::spa;
@@ -344,6 +346,11 @@ impl Drop for PwStream {
     }
 }
 
+/// `node.latency` (`frames/rate`) for the buffer we want.
+fn node_latency(config: StreamConfig) -> String {
+    crate::naming::node_latency(config.sample_rate, config.buffer_ms)
+}
+
 /// The format we ask PipeWire for: interleaved stereo f32 at the engine's rate.
 fn format_params(sample_rate: u32) -> Result<Vec<u8>, HostError> {
     let mut info = spa::param::audio::AudioInfoRaw::new();
@@ -378,7 +385,7 @@ fn record_failures(
 fn run_capture(
     target: Option<String>,
     loopback: bool,
-    sample_rate: u32,
+    config: StreamConfig,
     mut sink: rtrb::Producer<f32>,
     ready: &Ready,
     stop: pw::channel::Receiver<()>,
@@ -390,6 +397,7 @@ fn run_capture(
         *pw::keys::MEDIA_CATEGORY => "Capture",
         *pw::keys::MEDIA_ROLE => "Production",
         *pw::keys::NODE_NAME => "mixey-input",
+        *pw::keys::NODE_LATENCY => node_latency(config),
     };
     if let Some(target) = &target {
         props.insert(*pw::keys::TARGET_OBJECT, target.as_str());
@@ -430,7 +438,7 @@ fn run_capture(
         .register()
         .map_err(|e| err("input stream listener", e))?;
 
-    let format = format_params(sample_rate)?;
+    let format = format_params(config.sample_rate)?;
     let mut params = [Pod::from_bytes(&format).ok_or_else(|| HostError::new("bad audio format"))?];
     stream
         .connect(
@@ -451,7 +459,7 @@ fn run_capture(
 
 fn run_render(
     target: Option<String>,
-    sample_rate: u32,
+    config: StreamConfig,
     mut source: RenderCallback,
     ready: &Ready,
     stop: pw::channel::Receiver<()>,
@@ -463,6 +471,7 @@ fn run_render(
         *pw::keys::MEDIA_CATEGORY => "Playback",
         *pw::keys::MEDIA_ROLE => "Production",
         *pw::keys::NODE_NAME => "mixey-output",
+        *pw::keys::NODE_LATENCY => node_latency(config),
     };
     if let Some(target) = &target {
         props.insert(*pw::keys::TARGET_OBJECT, target.as_str());
@@ -506,7 +515,7 @@ fn run_render(
         .register()
         .map_err(|e| err("output stream listener", e))?;
 
-    let format = format_params(sample_rate)?;
+    let format = format_params(config.sample_rate)?;
     let mut params = [Pod::from_bytes(&format).ok_or_else(|| HostError::new("bad audio format"))?];
     stream
         .connect(
@@ -541,26 +550,26 @@ impl AudioHost for PipeWireHost {
     fn start_capture(
         &self,
         device_id: &str,
-        sample_rate: u32,
+        config: StreamConfig,
         sink: rtrb::Producer<f32>,
     ) -> Result<Box<dyn Stream>, HostError> {
         // A playback device (sink) is recorded through its monitor.
         let loopback = is_loopback(&list_devices()?, device_id);
         let target = target_for(device_id).map(str::to_owned);
         PwStream::spawn("mixey-capture", move |ready, stop, error| {
-            run_capture(target, loopback, sample_rate, sink, ready, stop, error)
+            run_capture(target, loopback, config, sink, ready, stop, error)
         })
     }
 
     fn start_render(
         &self,
         device_id: &str,
-        sample_rate: u32,
+        config: StreamConfig,
         source: RenderCallback,
     ) -> Result<Box<dyn Stream>, HostError> {
         let target = target_for(device_id).map(str::to_owned);
         PwStream::spawn("mixey-render", move |ready, stop, error| {
-            run_render(target, sample_rate, source, ready, stop, error)
+            run_render(target, config, source, ready, stop, error)
         })
     }
 }

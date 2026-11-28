@@ -18,12 +18,11 @@ use std::thread::{self, JoinHandle};
 
 use mixey_core::FRAME_CHANNELS;
 use mixey_host::{
-    AudioApp, AudioHost, CableKind, DeviceInfo, Direction, HostError, RenderCallback, Stream, rtrb,
+    AudioApp, AudioHost, CableKind, DeviceInfo, Direction, HostError, RenderCallback, Stream,
+    StreamConfig, rtrb,
 };
 use wasapi::{DeviceEnumerator, SampleType, StreamMode, WaveFormat};
 
-/// Shared-mode buffer we ask for: 20 ms gives the engine room for one block of jitter.
-const BUFFER_HNS: i64 = 200_000;
 /// How long a playback stream waits for its device before giving up.
 const EVENT_TIMEOUT_MS: u32 = 2_000;
 /// How often an idle capture stream wakes to check whether it should stop.
@@ -129,24 +128,24 @@ impl AudioHost for WasapiHost {
     fn start_capture(
         &self,
         device_id: &str,
-        sample_rate: u32,
+        config: StreamConfig,
         mut sink: rtrb::Producer<f32>,
     ) -> Result<Box<dyn Stream>, HostError> {
         let id = device_id.to_owned();
         WasapiStream::spawn("mixey-capture", move |stop, ready| {
-            capture_loop(&id, sample_rate, &mut sink, stop, ready)
+            capture_loop(&id, config, &mut sink, stop, ready)
         })
     }
 
     fn start_render(
         &self,
         device_id: &str,
-        sample_rate: u32,
+        config: StreamConfig,
         mut source: RenderCallback,
     ) -> Result<Box<dyn Stream>, HostError> {
         let id = device_id.to_owned();
         WasapiStream::spawn("mixey-render", move |stop, ready| {
-            render_loop(&id, sample_rate, &mut source, stop, ready)
+            render_loop(&id, config, &mut source, stop, ready)
         })
     }
 
@@ -245,7 +244,7 @@ fn engine_format(sample_rate: u32) -> WaveFormat {
 fn open_client(
     device_id: &str,
     direction: Direction,
-    sample_rate: u32,
+    config: StreamConfig,
 ) -> Result<(wasapi::AudioClient, wasapi::Handle), HostError> {
     let enumerator = DeviceEnumerator::new().map_err(|e| err("device enumerator", e))?;
     let device = enumerator
@@ -256,11 +255,12 @@ fn open_client(
         .map_err(|e| err("audio client", e))?;
     let mode = StreamMode::EventsShared {
         autoconvert: true,
-        buffer_duration_hns: BUFFER_HNS,
+        // WASAPI counts in 100 ns units.
+        buffer_duration_hns: i64::from(config.buffer_ms) * 10_000,
     };
     client
         .initialize_client(
-            &engine_format(sample_rate),
+            &engine_format(config.sample_rate),
             to_wasapi(direction),
             mode,
             None,
@@ -274,12 +274,12 @@ fn open_client(
 
 fn capture_loop(
     device_id: &str,
-    sample_rate: u32,
+    config: StreamConfig,
     sink: &mut rtrb::Producer<f32>,
     stop: &AtomicBool,
     ready: &Ready,
 ) -> Result<(), HostError> {
-    let (client, event) = open_client(device_id, Direction::Capture, sample_rate)?;
+    let (client, event) = open_client(device_id, Direction::Capture, config)?;
     let capture = client
         .get_audiocaptureclient()
         .map_err(|e| err("capture client", e))?;
@@ -329,12 +329,12 @@ fn capture_loop(
 
 fn render_loop(
     device_id: &str,
-    sample_rate: u32,
+    config: StreamConfig,
     source: &mut RenderCallback,
     stop: &AtomicBool,
     ready: &Ready,
 ) -> Result<(), HostError> {
-    let (client, event) = open_client(device_id, Direction::Render, sample_rate)?;
+    let (client, event) = open_client(device_id, Direction::Render, config)?;
     let render = client
         .get_audiorenderclient()
         .map_err(|e| err("render client", e))?;

@@ -9,7 +9,7 @@ pub mod config;
 pub mod running;
 
 pub use commands::{HELP, Reply, apply_command, describe_voice};
-pub use config::{CHANNELS, MIXES, SessionConfig, channel_index, mix_index};
+pub use config::{CHANNELS, Latency, MIXES, SessionConfig, channel_index, mix_index};
 pub use running::{
     ChannelStatus, InputSummary, MixStatus, OutputSummary, RunningSession, SAMPLE_RATE,
     SessionSummary, Status, load_apo,

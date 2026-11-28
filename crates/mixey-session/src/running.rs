@@ -8,7 +8,7 @@ use mixey_core::{Engine, EngineConfig, EngineControl, FRAME_CHANNELS};
 use mixey_dsp::EqSettings;
 use mixey_host::{
     AudioHost, DeviceInfo, DriftReader, DriftStats, Pump, PumpInput, PumpOutput, PumpStats, Stream,
-    rtrb::RingBuffer,
+    StreamConfig, rtrb::RingBuffer,
 };
 use mixey_presets::{ChannelPreset, DenoiseChoice, Preset, parse_apo};
 use mixey_voice::{VoiceControl, VoiceSettings};
@@ -19,13 +19,6 @@ use crate::commands::{Reply, apply_command};
 use crate::config::{self, CHANNELS, MIXES, SessionConfig, channel_index, mix_index};
 
 pub const SAMPLE_RATE: u32 = mixey_denoise::RNNOISE_SAMPLE_RATE;
-/// Steady-state buffer between each input device and the engine: 20 ms, which covers one
-/// device period of jitter on each side.
-const INPUT_TARGET_FRAMES: usize = 960;
-/// Same, between the engine and each secondary output device.
-const OUTPUT_TARGET_FRAMES: usize = 960;
-/// Playback buffer WASAPI is asked for (see `mixey-host-win`).
-const DEVICE_BUFFER_MS: f32 = 20.0;
 
 fn frames_ms(frames: usize) -> f32 {
     frames as f32 * 1000.0 / SAMPLE_RATE as f32
@@ -226,20 +219,26 @@ impl RunningSession {
             }
         }
 
+        let stream_config = StreamConfig {
+            sample_rate: SAMPLE_RATE,
+            buffer_ms: config.latency.buffer_ms(),
+        };
+        let target_frames = (SAMPLE_RATE * config.latency.drift_ms() / 1000) as usize;
+
         // Inputs: device -> ring buffer -> drift reader inside the pump.
         let mut streams: Vec<(String, Box<dyn Stream>)> = Vec::new();
         let mut input_stats = Vec::new();
         let mut pump_inputs = Vec::new();
         for input in &plan.inputs {
             let (tx, rx) = RingBuffer::new(SAMPLE_RATE as usize * FRAME_CHANNELS);
-            let reader = DriftReader::new(rx, INPUT_TARGET_FRAMES, SAMPLE_RATE);
+            let reader = DriftReader::new(rx, target_frames, SAMPLE_RATE);
             input_stats.push((input.channel, reader.stats()));
             pump_inputs.push(PumpInput {
                 channel: input.channel,
                 reader,
             });
             let stream = host
-                .start_capture(&input.device.id, SAMPLE_RATE, tx)
+                .start_capture(&input.device.id, stream_config, tx)
                 .with_context(|| format!("opening {}", input.device.name))?;
             streams.push((input.device.name.clone(), stream));
         }
@@ -249,7 +248,7 @@ impl RunningSession {
         let mut pump_outputs = Vec::new();
         for output in &plan.secondary {
             let (tx, rx) = RingBuffer::new(SAMPLE_RATE as usize * FRAME_CHANNELS);
-            let mut reader = DriftReader::new(rx, OUTPUT_TARGET_FRAMES, SAMPLE_RATE);
+            let mut reader = DriftReader::new(rx, target_frames, SAMPLE_RATE);
             output_stats.push((output.mix, reader.stats()));
             pump_outputs.push(PumpOutput {
                 mix: output.mix,
@@ -258,7 +257,7 @@ impl RunningSession {
             let stream = host
                 .start_render(
                     &output.device.id,
-                    SAMPLE_RATE,
+                    stream_config,
                     Box::new(move |buf| reader.read(buf)),
                 )
                 .with_context(|| format!("opening {}", output.device.name))?;
@@ -270,18 +269,18 @@ impl RunningSession {
         let master = host
             .start_render(
                 &plan.master.device.id,
-                SAMPLE_RATE,
+                stream_config,
                 Box::new(move |buf| pump.fill(buf)),
             )
             .with_context(|| format!("opening {}", plan.master.device.name))?;
         streams.push((plan.master.device.name.clone(), master));
 
         // What is wired where, and roughly how long each path takes.
-        let base_ms = frames_ms(INPUT_TARGET_FRAMES + DriftReader::FILTER_DELAY_FRAMES)
+        let device_ms = config.latency.buffer_ms() as f32;
+        let base_ms = frames_ms(target_frames + DriftReader::FILTER_DELAY_FRAMES)
             + frames_ms(EngineConfig::sonar_layout(SAMPLE_RATE).max_block_frames)
-            + DEVICE_BUFFER_MS;
-        let secondary_ms =
-            frames_ms(OUTPUT_TARGET_FRAMES + DriftReader::FILTER_DELAY_FRAMES) + DEVICE_BUFFER_MS;
+            + device_ms;
+        let secondary_ms = frames_ms(target_frames + DriftReader::FILTER_DELAY_FRAMES) + device_ms;
         let inputs = plan
             .inputs
             .iter()

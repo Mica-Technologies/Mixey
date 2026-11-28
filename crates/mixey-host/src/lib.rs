@@ -69,6 +69,15 @@ pub struct AudioApp {
     pub device_id: Option<String>,
 }
 
+/// How a stream should be opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamConfig {
+    pub sample_rate: u32,
+    /// Device buffer to ask for, in milliseconds. Smaller is lower latency and less tolerant of a
+    /// busy system.
+    pub buffer_ms: u32,
+}
+
 /// Fills an output buffer of interleaved stereo samples. Runs on the audio thread.
 pub type RenderCallback = Box<dyn FnMut(&mut [f32]) + Send>;
 
@@ -81,7 +90,7 @@ pub trait AudioHost {
     fn start_capture(
         &self,
         device_id: &str,
-        sample_rate: u32,
+        config: StreamConfig,
         sink: rtrb::Producer<f32>,
     ) -> Result<Box<dyn Stream>, HostError>;
 
@@ -89,7 +98,7 @@ pub trait AudioHost {
     fn start_render(
         &self,
         device_id: &str,
-        sample_rate: u32,
+        config: StreamConfig,
         source: RenderCallback,
     ) -> Result<Box<dyn Stream>, HostError>;
 

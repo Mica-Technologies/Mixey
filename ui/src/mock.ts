@@ -48,6 +48,7 @@ let config: SessionConfig = {
   muted: false,
 };
 let summary: SessionSummary | null = null;
+let mockLowLatency = false;
 let mockSettings = {
   start_at_login: false,
   resume_on_launch: true,
@@ -261,6 +262,11 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
         if (app) app.channel = (args.channel as typeof app.channel) ?? null;
         return null;
       }
+      case "low_latency":
+        return mockLowLatency;
+      case "set_low_latency":
+        mockLowLatency = args.low as boolean;
+        return null;
       case "get_settings":
         return mockSettings;
       case "set_settings":

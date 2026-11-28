@@ -373,8 +373,19 @@ mod tests {
     /// Simulates a writer on a clock `ppm` faster than the reader, delivering whole packets,
     /// while the reader pulls irregular buffer sizes.
     fn simulate(ppm: f64, seconds: f64, freq: f64, packet: usize, pulls: &[usize]) -> Run {
+        simulate_with_target(960, ppm, seconds, freq, packet, pulls)
+    }
+
+    fn simulate_with_target(
+        target: usize,
+        ppm: f64,
+        seconds: f64,
+        freq: f64,
+        packet: usize,
+        pulls: &[usize],
+    ) -> Run {
         let (mut producer, consumer) = RingBuffer::new(SR as usize * FRAME_CHANNELS);
-        let mut reader = DriftReader::new(consumer, 960, SR);
+        let mut reader = DriftReader::new(consumer, target, SR);
         let writer_rate = SR as f64 * (1.0 + ppm * 1e-6);
         let mut written = 0usize;
         let mut read = 0usize;
@@ -468,6 +479,23 @@ mod tests {
                 low > ppm as f32 - 60.0 && high < ppm as f32 + 60.0,
                 "{ppm} ppm: correction ranged {low:.1} .. {high:.1}"
             );
+        }
+    }
+
+    #[test]
+    fn low_latency_target_holds_with_10_ms_packets() {
+        // Low-latency mode: a 15 ms target, 10 ms device packets, and the pump pulling 10 ms
+        // engine blocks (or a device's own odd sizes). A 10 ms target underruns here when the
+        // packet and pull phases slide past each other.
+        for pulls in [&[480][..], &[441, 480, 512]] {
+            for ppm in [150.0, -150.0] {
+                let run = simulate_with_target(720, ppm, 120.0, 1_000.0, 480, pulls);
+                let stats = run.reader.stats();
+                assert_eq!(stats.underruns(), 0, "{ppm} ppm, pulls {pulls:?}");
+                assert_eq!(stats.dropped_frames(), 0, "{ppm} ppm, pulls {pulls:?}");
+                let fill = stats.fill_frames();
+                assert!(fill < 1_500.0, "{ppm} ppm: fill {fill} (latency crept up)");
+            }
         }
     }
 

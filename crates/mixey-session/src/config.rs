@@ -29,6 +29,41 @@ pub const CHANNELS: [&str; 5] = ["game", "chat", "media", "aux", "mic"];
 /// Mix names, in the order of `EngineConfig::sonar_layout`.
 pub const MIXES: [&str; 3] = ["personal", "stream", "mic"];
 
+/// How much buffering sits between devices and the engine.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Latency {
+    /// 20 ms device buffers and 20 ms drift buffers (about 50 ms in all): tolerant of a busy
+    /// system.
+    #[default]
+    Normal,
+    /// 10 ms device buffers and 15 ms drift buffers: about 35 ms in all.
+    Low,
+}
+
+impl Latency {
+    pub fn is_normal(&self) -> bool {
+        *self == Latency::Normal
+    }
+
+    /// Device buffer to ask the OS for.
+    pub fn buffer_ms(self) -> u32 {
+        match self {
+            Latency::Normal => 20,
+            Latency::Low => 10,
+        }
+    }
+
+    /// Steady-state fill of each drift buffer. It must cover a device period of jitter on each
+    /// side; at 10 ms it underruns when device and engine periods slide past each other.
+    pub fn drift_ms(self) -> u32 {
+        match self {
+            Latency::Normal => 20,
+            Latency::Low => 15,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionConfig {
@@ -54,6 +89,10 @@ pub struct SessionConfig {
     /// Start with every mix muted (for testing: meters still show the inputs).
     #[serde(default)]
     pub muted: bool,
+    /// Buffering: `normal` (the default, about 50 ms from input to output) or `low` (about
+    /// 35 ms; needs a system that keeps up, or audio crackles).
+    #[serde(default, skip_serializing_if = "Latency::is_normal")]
+    pub latency: Latency,
     /// Mix name -> channel name -> level of that channel in that mix (the routing matrix).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sends: BTreeMap<String, BTreeMap<String, f32>>,
@@ -330,6 +369,18 @@ mod tests {
                 .collect(),
             ..SessionConfig::default()
         }
+    }
+
+    #[test]
+    fn latency_defaults_to_normal_and_is_only_written_when_low() {
+        let c: SessionConfig = toml::from_str("").unwrap();
+        assert_eq!(c.latency, Latency::Normal);
+        assert!(!toml::to_string(&c).unwrap().contains("latency"));
+        let low: SessionConfig = toml::from_str("latency = \"low\"").unwrap();
+        assert_eq!(low.latency, Latency::Low);
+        let back: SessionConfig = toml::from_str(&toml::to_string(&low).unwrap()).unwrap();
+        assert_eq!(back.latency, Latency::Low);
+        assert!(Latency::Low.drift_ms() > Latency::Low.buffer_ms());
     }
 
     #[test]

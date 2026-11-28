@@ -16,7 +16,8 @@ use mixey_dsp::{CompressorSettings, EqSettings, GateSettings};
 use mixey_host::{AudioHost, Direction};
 use mixey_presets::{DenoiseChoice, Preset};
 use mixey_session::{
-    CHANNELS, RunningSession, SessionConfig, SessionSummary, Status, channel_index, mix_index,
+    CHANNELS, Latency, RunningSession, SessionConfig, SessionSummary, Status, channel_index,
+    mix_index,
 };
 use mixey_voice::{VoiceSettings, VoiceSpec, VoiceStyle};
 use serde::Serialize;
@@ -190,6 +191,8 @@ fn start(
         if config.balance.is_none() {
             config.balance = previous.balance;
         }
+        // Owned by the settings dialog, not the device setup.
+        config.latency = previous.latency;
     }
     *state.recovering.lock().map_err(text)? = None;
     let mut slot = state.session.lock().map_err(text)?;
@@ -203,6 +206,34 @@ fn start(
     save_config(&app, &config)?;
     *state.config.lock().map_err(text)? = config;
     Ok(summary)
+}
+
+#[tauri::command(async)]
+fn low_latency(state: State<'_, AppState>) -> CommandResult<bool> {
+    Ok(state.config.lock().map_err(text)?.latency == Latency::Low)
+}
+
+/// Switches between normal and low latency, restarting the audio if it is running (the device
+/// buffers are chosen when the streams open).
+#[tauri::command(async)]
+fn set_low_latency(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    low: bool,
+) -> CommandResult<Option<SessionSummary>> {
+    let latency = if low { Latency::Low } else { Latency::Normal };
+    remember(&app, &state, |c| c.latency = latency)?;
+    let config = state.config.lock().map_err(text)?.clone();
+    let mut slot = state.session.lock().map_err(text)?;
+    if slot.is_none() {
+        return Ok(None);
+    }
+    *slot = None;
+    let host = platform_host()?;
+    let session = RunningSession::start(host.as_ref(), &config).map_err(|e| format!("{e:#}"))?;
+    let summary = session.summary().clone();
+    *slot = Some(session);
+    Ok(Some(summary))
 }
 
 #[tauri::command(async)]
@@ -1093,6 +1124,8 @@ fn main() {
             devices,
             presets,
             load_config,
+            low_latency,
+            set_low_latency,
             start,
             stop,
             status,
