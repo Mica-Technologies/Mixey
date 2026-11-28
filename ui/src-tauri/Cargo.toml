@@ -29,3 +29,6 @@ toml = "1.2.3"
 
 [target.'cfg(windows)'.dependencies]
 mixey-host-win.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+mixey-host-pw.workspace = true

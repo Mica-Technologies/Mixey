@@ -1,0 +1,176 @@
+//! Platform-independent pieces of the PipeWire host, so they are tested everywhere.
+
+use mixey_host::{CableKind, DeviceInfo, Direction};
+
+/// Device id meaning "whatever PipeWire's default input is" (no target set on the stream).
+pub const DEFAULT_SOURCE_ID: &str = "default-source";
+/// Device id meaning "whatever PipeWire's default output is".
+pub const DEFAULT_SINK_ID: &str = "default-sink";
+
+/// A virtual device Mixey creates: (`node.name`, description, is it a microphone).
+pub const VIRTUAL_DEVICES: [(&str, &str, bool); 5] = [
+    ("mixey_game", "Mixey Game", false),
+    ("mixey_chat", "Mixey Chat", false),
+    ("mixey_media", "Mixey Media", false),
+    ("mixey_aux", "Mixey Aux", false),
+    ("mixey_mic", "Mixey Mic", true),
+];
+
+/// Turns a PipeWire node's properties into a device, or `None` for anything that is not an
+/// audio device (application streams, video, MIDI).
+///
+/// The id is `node.name`, which stays the same across restarts; the visible name prefers the
+/// human description.
+pub fn device_from_node(
+    media_class: Option<&str>,
+    node_name: Option<&str>,
+    description: Option<&str>,
+    nick: Option<&str>,
+) -> Option<DeviceInfo> {
+    let direction = match media_class? {
+        // A virtual microphone is a source too (Mixey Mic among them).
+        "Audio/Source" | "Audio/Source/Virtual" | "Audio/Duplex" => Direction::Capture,
+        "Audio/Sink" => Direction::Render,
+        _ => return None,
+    };
+    let id = node_name?.to_owned();
+    let name = description
+        .or(nick)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&id)
+        .to_owned();
+    Some(DeviceInfo {
+        cable: CableKind::detect(&name),
+        id,
+        name,
+        direction,
+        is_default: false,
+    })
+}
+
+/// The two "system default" entries listed before the real devices.
+pub fn default_devices() -> [DeviceInfo; 2] {
+    [
+        DeviceInfo {
+            id: DEFAULT_SOURCE_ID.to_owned(),
+            name: "System default input".to_owned(),
+            direction: Direction::Capture,
+            is_default: true,
+            cable: None,
+        },
+        DeviceInfo {
+            id: DEFAULT_SINK_ID.to_owned(),
+            name: "System default output".to_owned(),
+            direction: Direction::Render,
+            is_default: true,
+            cable: None,
+        },
+    ]
+}
+
+/// The `target.object` for a device id, or `None` to let PipeWire choose the default.
+pub fn target_for(device_id: &str) -> Option<&str> {
+    match device_id {
+        DEFAULT_SOURCE_ID | DEFAULT_SINK_ID | "" => None,
+        id => Some(id),
+    }
+}
+
+/// Converts little-endian `f32` bytes into samples, as many as fit in `out`. Returns the count.
+pub fn bytes_to_samples(bytes: &[u8], out: &mut [f32]) -> usize {
+    let n = (bytes.len() / 4).min(out.len());
+    for (sample, chunk) in out[..n].iter_mut().zip(bytes.chunks_exact(4)) {
+        *sample = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+    }
+    n
+}
+
+/// Writes samples as little-endian `f32` bytes. Returns the number of bytes written.
+pub fn samples_to_bytes(samples: &[f32], out: &mut [u8]) -> usize {
+    let n = samples.len().min(out.len() / 4);
+    for (chunk, sample) in out.chunks_exact_mut(4).zip(&samples[..n]) {
+        chunk.copy_from_slice(&sample.to_le_bytes());
+    }
+    n * 4
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nodes_become_devices() {
+        let mic = device_from_node(
+            Some("Audio/Source"),
+            Some("alsa_input.usb-headset"),
+            Some("USB Headset Microphone"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(mic.direction, Direction::Capture);
+        assert_eq!(mic.id, "alsa_input.usb-headset");
+        assert_eq!(mic.name, "USB Headset Microphone");
+
+        let virtual_mic = device_from_node(
+            Some("Audio/Source/Virtual"),
+            Some("mixey_mic"),
+            Some("Mixey Mic"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(virtual_mic.direction, Direction::Capture);
+
+        let sink = device_from_node(
+            Some("Audio/Sink"),
+            Some("alsa_output.hdmi"),
+            None,
+            Some("HDMI"),
+        )
+        .unwrap();
+        assert_eq!(
+            (sink.direction, sink.name.as_str()),
+            (Direction::Render, "HDMI")
+        );
+
+        let unnamed =
+            device_from_node(Some("Audio/Sink"), Some("raw_name"), Some(""), None).unwrap();
+        assert_eq!(unnamed.name, "raw_name");
+
+        assert!(
+            device_from_node(Some("Stream/Output/Audio"), Some("firefox"), None, None).is_none()
+        );
+        assert!(device_from_node(Some("Video/Source"), Some("cam"), None, None).is_none());
+        assert!(device_from_node(Some("Audio/Sink"), None, Some("x"), None).is_none());
+    }
+
+    #[test]
+    fn defaults_have_no_target() {
+        assert_eq!(target_for(DEFAULT_SOURCE_ID), None);
+        assert_eq!(target_for(DEFAULT_SINK_ID), None);
+        assert_eq!(target_for("mixey_game"), Some("mixey_game"));
+        assert!(default_devices().iter().all(|d| d.is_default));
+    }
+
+    #[test]
+    fn sample_conversion_round_trips() {
+        let samples = [0.0f32, 0.5, -1.0, 0.25];
+        let mut bytes = [0u8; 16];
+        assert_eq!(samples_to_bytes(&samples, &mut bytes), 16);
+        let mut back = [9.0f32; 6];
+        assert_eq!(bytes_to_samples(&bytes, &mut back), 4);
+        assert_eq!(&back[..4], &samples);
+        assert_eq!(back[4], 9.0, "untouched past the data");
+        // Output shorter than input: only what fits.
+        let mut short = [0u8; 6];
+        assert_eq!(samples_to_bytes(&samples, &mut short), 4);
+    }
+
+    #[test]
+    fn virtual_device_names_are_unique_and_mic_is_last() {
+        let mut names: Vec<_> = VIRTUAL_DEVICES.iter().map(|d| d.0).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), VIRTUAL_DEVICES.len());
+        assert!(VIRTUAL_DEVICES.iter().filter(|d| d.2).count() == 1);
+    }
+}

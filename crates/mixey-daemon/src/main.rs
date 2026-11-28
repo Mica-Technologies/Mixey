@@ -343,9 +343,14 @@ fn platform_host() -> Result<Box<dyn AudioHost>> {
     Ok(Box::new(mixey_host_win::WasapiHost::new()))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn platform_host() -> Result<Box<dyn AudioHost>> {
-    bail!("this platform's audio host is not built yet (PipeWire support is planned)")
+    Ok(Box::new(mixey_host_pw::PipeWireHost::new()?))
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn platform_host() -> Result<Box<dyn AudioHost>> {
+    bail!("Mixey supports Windows and Linux; this platform has no audio host yet")
 }
 
 fn list_devices(host: &dyn AudioHost) -> Result<()> {

@@ -29,6 +29,7 @@ mixey-voice = { path = "crates/mixey-voice" }
 mixey-session = { path = "crates/mixey-session" }
 mixey-host = { path = "crates/mixey-host" }
 mixey-host-win = { path = "crates/mixey-host-win" }
+mixey-host-pw = { path = "crates/mixey-host-pw" }
 
 [profile.release]
 debug = 1

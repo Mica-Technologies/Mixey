@@ -20,12 +20,13 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # The desktop app (Tauri) needs WebKitGTK and a tray library on Linux.
-      - name: Linux packages for the desktop app
+      # The desktop app (Tauri) needs WebKitGTK and a tray library; the PipeWire host needs the
+      # PipeWire headers and clang (its bindings are generated at build time).
+      - name: Linux packages
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libpipewire-0.3-dev libspa-0.2-dev clang pkg-config
 
       # The app embeds the built web UI, so build it before any cargo step.
       - uses: pnpm/action-setup@v4

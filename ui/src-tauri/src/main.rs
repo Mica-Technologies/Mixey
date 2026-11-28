@@ -46,9 +46,14 @@ fn platform_host() -> CommandResult<Box<dyn AudioHost>> {
     Ok(Box::new(mixey_host_win::WasapiHost::new()))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn platform_host() -> CommandResult<Box<dyn AudioHost>> {
-    Err("this platform's audio support is not built yet (PipeWire is planned)".into())
+    Ok(Box::new(mixey_host_pw::PipeWireHost::new().map_err(text)?))
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn platform_host() -> CommandResult<Box<dyn AudioHost>> {
+    Err("Mixey supports Windows and Linux; this platform has no audio host yet".into())
 }
 
 fn config_path(app: &AppHandle) -> CommandResult<PathBuf> {

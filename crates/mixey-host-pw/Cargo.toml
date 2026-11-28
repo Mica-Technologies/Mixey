@@ -7,3 +7,9 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+mixey-core.workspace = true
+mixey-host.workspace = true
+
+# PipeWire 0.3.44+ (every current distribution) for `target.object`.
+[target.'cfg(target_os = "linux")'.dependencies]
+pipewire = { version = "0.10.1", features = ["v0_3_44"] }
