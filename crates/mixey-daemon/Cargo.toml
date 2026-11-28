@@ -16,7 +16,9 @@ clap = { version = "4.6.10", features = ["derive"] }
 ctrlc = "3.5.3"
 mixey-core.workspace = true
 mixey-denoise.workspace = true
+mixey-dsp.workspace = true
 mixey-host.workspace = true
+mixey-presets.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 mixey-host-win.workspace = true

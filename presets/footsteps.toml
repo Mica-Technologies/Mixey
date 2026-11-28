@@ -1,0 +1,19 @@
+# Game EQ that brings footsteps and reloads forward in competitive shooters.
+#
+# Cuts the explosion-heavy low end, lifts the 2-5 kHz band where steps sit, and tames harsh
+# highs. The preamp makes room for the boost so nothing clips.
+
+name = "Footsteps"
+
+[channels.game.eq]
+preamp_db = -4.0
+bands = [
+  { kind = "low_shelf", freq_hz = 120.0, q = 0.7, gain_db = -4.0 },
+  { kind = "peaking", freq_hz = 500.0, q = 1.0, gain_db = -1.5 },
+  { kind = "peaking", freq_hz = 2500.0, q = 1.2, gain_db = 3.5 },
+  { kind = "peaking", freq_hz = 4500.0, q = 1.5, gain_db = 3.0 },
+  { kind = "high_shelf", freq_hz = 10000.0, q = 0.7, gain_db = -2.0 },
+]
+
+[channels.chat]
+denoise = "rnnoise"

@@ -1,4 +1,8 @@
-//! Mixey presets: per-channel effect chains stored as TOML, plus import of Equalizer APO and
+//! Mixey presets: per-channel effect settings stored as TOML, plus import of Equalizer APO and
 //! AutoEQ `ParametricEQ.txt` files.
-//!
-//! Not built yet: see the Phase 2 checklist in the project plan.
+
+pub mod apo;
+pub mod preset;
+
+pub use apo::{ApoImport, parse_apo};
+pub use preset::{ChannelPreset, DenoiseChoice, Preset, PresetError};

@@ -1,15 +1,20 @@
 //! `mixey`: the engine process. For now a command-line proof of the audio path; the IPC server
 //! the UI talks to comes later.
 
+mod chain;
+
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use mixey_core::{ChannelKind, Engine, EngineConfig, FRAME_CHANNELS};
-use mixey_denoise::{ChannelMode, RNNOISE_SAMPLE_RATE, Rnnoise};
+use mixey_denoise::RNNOISE_SAMPLE_RATE;
+use mixey_dsp::EqSettings;
 use mixey_host::{AudioHost, Direction, Pump, find_device, rtrb};
+use mixey_presets::{ChannelPreset, DenoiseChoice, Preset, parse_apo};
 
 const SAMPLE_RATE: u32 = RNNOISE_SAMPLE_RATE;
 
@@ -32,27 +37,42 @@ enum Command {
     ///
     /// Examples:
     ///   mixey route --channel game --from "CABLE Output" --to "Headphones"
-    ///   mixey route --channel mic --from default --to "CABLE Input" --denoise
-    Route {
-        /// Channel the input feeds.
-        #[arg(long, value_enum, default_value_t = ChannelArg::Game)]
-        channel: ChannelArg,
-        /// Capture device: "default", an id, or part of its name.
-        #[arg(long)]
-        from: String,
-        /// Playback device: "default", an id, or part of its name.
-        #[arg(long)]
-        to: String,
-        /// Run RNNoise on the channel.
-        #[arg(long)]
-        denoise: bool,
-        /// Channel volume, 0.0 to 4.0 (1.0 = unchanged).
-        #[arg(long, default_value_t = 1.0)]
-        volume: f32,
-        /// Stop after this many seconds (runs until Ctrl+C when omitted).
-        #[arg(long)]
-        seconds: Option<u64>,
+    ///   mixey route --channel mic --from default --to "CABLE Input" --preset presets/clean-mic.toml
+    ///   mixey route --channel game --from "CABLE Output" --to "Headphones" --eq ParametricEQ.txt
+    Route(RouteArgs),
+    /// Check a preset or an Equalizer APO / AutoEQ file and show what Mixey would use.
+    Check {
+        /// A Mixey preset (.toml) or an Equalizer APO / AutoEQ text file (.txt).
+        file: PathBuf,
     },
+}
+
+#[derive(Args)]
+struct RouteArgs {
+    /// Channel the input feeds.
+    #[arg(long, value_enum, default_value_t = ChannelArg::Game)]
+    channel: ChannelArg,
+    /// Capture device: "default", an id, or part of its name.
+    #[arg(long)]
+    from: String,
+    /// Playback device: "default", an id, or part of its name.
+    #[arg(long)]
+    to: String,
+    /// Mixey preset (.toml); its section for this channel sets the effects.
+    #[arg(long)]
+    preset: Option<PathBuf>,
+    /// Equalizer APO / AutoEQ file; replaces the preset's EQ for this channel.
+    #[arg(long)]
+    eq: Option<PathBuf>,
+    /// Run RNNoise on the channel (also turns it on when the preset leaves it off).
+    #[arg(long)]
+    denoise: bool,
+    /// Channel volume, 0.0 to 4.0 (1.0 = unchanged).
+    #[arg(long, default_value_t = 1.0)]
+    volume: f32,
+    /// Stop after this many seconds (runs until Ctrl+C when omitted).
+    #[arg(long)]
+    seconds: Option<u64>,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -65,6 +85,17 @@ enum ChannelArg {
 }
 
 impl ChannelArg {
+    /// The channel's table name in a preset file.
+    fn preset_key(self) -> &'static str {
+        match self {
+            Self::Game => "game",
+            Self::Chat => "chat",
+            Self::Media => "media",
+            Self::Aux => "aux",
+            Self::Mic => "mic",
+        }
+    }
+
     fn kind(self) -> ChannelKind {
         match self {
             Self::Game => ChannelKind::Game,
@@ -78,18 +109,68 @@ impl ChannelArg {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let host = platform_host()?;
     match cli.command {
-        Command::Devices => list_devices(host.as_ref()),
-        Command::Route {
-            channel,
-            from,
-            to,
-            denoise,
-            volume,
-            seconds,
-        } => route(host.as_ref(), channel, &from, &to, denoise, volume, seconds),
+        Command::Devices => list_devices(platform_host()?.as_ref()),
+        Command::Route(args) => route(platform_host()?.as_ref(), &args),
+        Command::Check { file } => check(&file),
     }
+}
+
+fn is_apo_file(path: &Path) -> bool {
+    !path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("toml"))
+}
+
+/// Reads an Equalizer APO / AutoEQ file, printing anything that could not be imported.
+fn load_apo(path: &Path) -> Result<EqSettings> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let import = parse_apo(&text);
+    for warning in &import.warnings {
+        eprintln!("{}: {warning}", path.display());
+    }
+    Ok(import.settings)
+}
+
+fn check(path: &Path) -> Result<()> {
+    if is_apo_file(path) {
+        let eq = load_apo(path)?;
+        println!(
+            "Equalizer APO / AutoEQ file: preamp {:+.1} dB",
+            eq.preamp_db
+        );
+        print_eq(&eq);
+    } else {
+        let preset = Preset::load(path).with_context(|| format!("reading {}", path.display()))?;
+        println!("Preset {:?}", preset.name.as_deref().unwrap_or("(unnamed)"));
+        for (name, channel) in &preset.channels {
+            let stages: Vec<_> = chain::build_chain(channel, name == "mic", SAMPLE_RATE)
+                .iter()
+                .map(|s| s.label)
+                .collect();
+            println!("  {name}: {}", stages.join(" -> "));
+            if let Some(eq) = &channel.eq {
+                print_eq(eq);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn print_eq(eq: &EqSettings) {
+    for band in &eq.bands {
+        println!(
+            "    {:?} {:.0} Hz  Q {:.2}  {:+.1} dB",
+            band.kind, band.freq_hz, band.q, band.gain_db
+        );
+    }
+    let points = [31.0, 63.0, 125.0, 250.0, 500.0, 1e3, 2e3, 4e3, 8e3, 16e3];
+    let curve: Vec<String> = points
+        .iter()
+        .map(|&f| format!("{:+.1}", eq.response_db(f, SAMPLE_RATE as f32)))
+        .collect();
+    println!("    response at 31 Hz .. 16 kHz (dB): {}", curve.join(" "));
 }
 
 #[cfg(windows)]
@@ -137,15 +218,36 @@ fn list_devices(host: &dyn AudioHost) -> Result<()> {
     Ok(())
 }
 
-fn route(
-    host: &dyn AudioHost,
-    channel: ChannelArg,
-    from: &str,
-    to: &str,
-    denoise: bool,
-    volume: f32,
-    seconds: Option<u64>,
-) -> Result<()> {
+fn route(host: &dyn AudioHost, args: &RouteArgs) -> Result<()> {
+    let RouteArgs {
+        channel,
+        ref from,
+        ref to,
+        denoise,
+        volume,
+        seconds,
+        ..
+    } = *args;
+
+    // The channel's effects: preset section, then --eq and --denoise on top.
+    let mut settings = match &args.preset {
+        Some(path) => {
+            let preset =
+                Preset::load(path).with_context(|| format!("reading {}", path.display()))?;
+            preset
+                .channel(channel.preset_key())
+                .cloned()
+                .unwrap_or_default()
+        }
+        None => ChannelPreset::default(),
+    };
+    if let Some(path) = &args.eq {
+        settings.eq = Some(load_apo(path)?);
+    }
+    if denoise {
+        settings.denoise = DenoiseChoice::Rnnoise;
+    }
+
     let devices = host.devices().context("listing devices")?;
     let input = find_device(&devices, Direction::Capture, from)
         .ok_or_else(|| anyhow!("no capture device matches {from:?} (see `mixey devices`)"))?;
@@ -167,14 +269,11 @@ fn route(
     control
         .set_channel_gain(channel_index, volume)
         .map_err(|_| anyhow!("bad channel"))?;
-    if denoise {
-        let mode = if channel.kind() == ChannelKind::Mic {
-            ChannelMode::Mono
-        } else {
-            ChannelMode::Stereo
-        };
+    let stages = chain::build_chain(&settings, channel.kind() == ChannelKind::Mic, SAMPLE_RATE);
+    let labels: Vec<_> = stages.iter().map(|s| s.label).collect();
+    for stage in stages {
         engine
-            .push_processor(channel_index, Box::new(Rnnoise::new(mode)))
+            .push_processor(channel_index, stage.processor)
             .map_err(|_| anyhow!("bad channel"))?;
     }
     let latency_ms =
@@ -200,8 +299,13 @@ fn route(
         channel_name(channel),
         output.name
     );
-    if denoise {
-        println!("RNNoise on, adds {latency_ms:.0} ms");
+    if labels.is_empty() {
+        println!("No effects on this channel.");
+    } else {
+        println!(
+            "Effects: {}  (adds {latency_ms:.0} ms)",
+            labels.join(" -> ")
+        );
     }
     println!("Ctrl+C to stop.");
 

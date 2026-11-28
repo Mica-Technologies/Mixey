@@ -7,3 +7,6 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+mixey-dsp = { workspace = true, features = ["serde"] }
+serde = { version = "1.0.229", features = ["derive"] }
+toml = "1.2.3"

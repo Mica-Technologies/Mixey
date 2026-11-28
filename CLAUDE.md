@@ -1,0 +1,66 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Purpose
+
+Mixey is an open-source, vendor-neutral audio mixer in the spirit of SteelSeries Sonar: virtual
+channels (Game, Chat, Media, Aux, Mic), a balance slider between channels, noise suppression,
+parametric EQ, gate/compressor, streamer mixes. Rust engine, Windows first (WASAPI), Linux via
+PipeWire planned, Tauri UI planned.
+
+## Commands
+
+```sh
+# Build
+cargo build --workspace
+cargo build --release -p mixey-daemon        # target/release/mixey(.exe)
+
+# Run all tests
+cargo test --workspace
+
+# Run a single test
+cargo test -p mixey-core balance_fades_the_other_channel_only_in_its_mix
+
+# Lint and format (CI runs both on Windows and Linux)
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings
+
+# Run locally
+cargo run --release -p mixey-daemon -- devices
+cargo run --release -p mixey-daemon -- check presets/clean-mic.toml
+cargo run --release -p mixey-daemon -- route --channel mic --from default --to "CABLE Input" --preset presets/clean-mic.toml
+```
+
+## Architecture
+
+- `mixey-core`: `Engine` (audio thread) + `EngineControl` (any thread, atomics). Channels →
+  per-channel `Processor` chain → gain matrix (`sends[mix][channel]` × channel gain × mix gain ×
+  balance) → output mixes. Interleaved stereo f32, 10 ms blocks at 48 kHz.
+- `mixey-dsp`: `ParametricEq`, `Gate`, `Compressor`, `Limiter`, each a `Processor` with a
+  cloneable `*Control` handle; the processor re-reads settings each block (EQ redesigns filters
+  when a version counter moves).
+- `mixey-denoise`: `Rnnoise` (nnnoiseless), constant 480-frame delay through an internal FIFO.
+- `mixey-presets`: TOML `Preset` (per-channel `ChannelPreset`) and `parse_apo` for Equalizer
+  APO / AutoEQ text.
+- `mixey-host`: `AudioHost`/`Stream` traits, `CableKind::detect`, and `Pump`, which pulls fixed
+  engine blocks from capture ring buffers (`rtrb`) for any render buffer size.
+- `mixey-host-win`: WASAPI event-driven shared mode with `AUTOCONVERTPCM`; each stream owns a
+  thread that opens its COM objects.
+- `mixey-daemon`: the `mixey` CLI (`devices`, `route`, `check`); `chain.rs` builds effect chains
+  in the fixed order denoise → gate → EQ → compressor → limiter.
+
+## Conventions & gotchas
+
+- **Real-time rules:** nothing reached from `Engine::process`, `Processor::process` or a host
+  callback may allocate, lock, block, log or do I/O. `crates/mixey-core/tests/no_alloc.rs`
+  enforces this for the engine; keep new processors allocation-free after construction.
+- Only `mixey-host-*` crates may call OS APIs.
+- `f32` one-pole smoothers stall short of their target; `param::Smoothed` snaps when the step
+  vanishes. Reuse it rather than writing new smoothing.
+- RNNoise barely touches broadband white noise (it scores it as speech); test denoise with
+  brown/fan-like noise.
+- **Smoke-testing on a dev PC:** a person may be wearing the headset. Use `--volume 0` and short
+  `--seconds` for route tests, and never change Windows default devices.
+- Agent working plans live in `docs/agent-plans/` (gitignored, never committed).

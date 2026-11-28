@@ -1,0 +1,28 @@
+# A starting point for a headset or desk mic in voice chat.
+#
+# Denoise removes fans and hum, the gate silences the room between words, the EQ cuts rumble
+# and adds a little presence, and the compressor evens out loud and quiet speech.
+
+name = "Clean mic"
+
+[channels.mic]
+denoise = "rnnoise"
+limiter_ceiling_db = -1.0
+
+[channels.mic.gate]
+threshold_db = -45.0
+range_db = -40.0
+
+[channels.mic.eq]
+bands = [
+  { kind = "high_pass", freq_hz = 90.0 },
+  { kind = "peaking", freq_hz = 250.0, q = 1.0, gain_db = -2.0 },
+  { kind = "peaking", freq_hz = 3500.0, q = 1.0, gain_db = 2.5 },
+]
+
+[channels.mic.compressor]
+threshold_db = -22.0
+ratio = 3.0
+attack_ms = 5.0
+release_ms = 100.0
+makeup_db = 4.0

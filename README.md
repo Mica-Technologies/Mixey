@@ -1,60 +1,335 @@
 # Mixey
 
-An open-source audio mixer for gaming and streaming, in the spirit of SteelSeries Sonar, but
-without the account, the launcher or the tie to one brand of headset.
+**An open-source audio mixer for gaming, voice chat and streaming.** Split your sound into
+channels, balance game against chat with one slider, clean up your mic with AI noise suppression,
+and EQ every channel, on any headset, with no account and no launcher.
 
-> **Status: early development.** The engine core, RNNoise noise suppression and a Windows
-> command-line proof of the audio path work. There is no UI yet.
+Mixey is inspired by SteelSeries Sonar, but it is not tied to any brand of hardware and never
+asks you to sign in.
 
-## What it will do
+> **Status: early development.** The audio engine, noise suppression, EQ, gate, compressor,
+> presets and a Windows command-line tool work today. The desktop app (mixer window and tray
+> icon) is not built yet. See the [Roadmap](#roadmap).
 
-- **Channels:** Game, Chat, Media, Aux and Mic, each with its own volume, mute and effects.
-- **Mix slider:** balance any two channels against each other (Sonar's ChatMix, for any pair
-  and any headset).
-- **Noise suppression:** on your mic and on incoming chat (RNNoise now, DeepFilterNet planned).
-- **Parametric EQ** on every channel, with Equalizer APO / AutoEQ preset import.
-- **Gate and compressor** on the mic.
-- **Streamer mode:** one mix in your headset and a different one for your stream.
-- **Windows and Linux.** Linux uses PipeWire virtual devices, so it needs no driver.
+---
 
-## How it works on Windows today
+## Contents
 
-Windows apps can only send audio to an audio device, so each Mixey channel needs a virtual
-device for apps to play into. Until Mixey ships its own driver, it uses ones you already have:
-[VB-Cable](https://vb-audio.com/Cable/), Virtual Audio Cable or Voicemeeter. Point an app at
-"CABLE Input" in Windows' *App volume and device preferences*, and Mixey captures it, mixes it and
-plays the result on your headset.
+- [Why Mixey](#why-mixey)
+- [Features](#features)
+- [How it works](#how-it-works)
+- [Getting started (Windows)](#getting-started-windows)
+- [Command-line reference](#command-line-reference)
+- [Presets](#presets)
+- [Importing headphone EQ from AutoEQ](#importing-headphone-eq-from-autoeq)
+- [Linux](#linux)
+- [Latency and CPU](#latency-and-cpu)
+- [Roadmap](#roadmap)
+- [FAQ](#faq)
+- [Building from source](#building-from-source)
+- [Contributing](#contributing)
+- [License](#license)
 
-## Try it
+---
 
-Requires Rust 1.85 or newer.
+## Why Mixey
 
-```sh
-cargo run --release -p mixey-daemon -- devices
-# Game audio from a VB-Cable to your headphones:
-cargo run --release -p mixey-daemon -- route --channel game --from "CABLE Output" --to "Headphones"
-# Your mic, denoised, into a virtual cable that Discord can use as its microphone:
-cargo run --release -p mixey-daemon -- route --channel mic --from default --to "CABLE Input" --denoise
+Mixers like Sonar are genuinely useful: separate volumes for game, chat and music, a quick
+game/chat balance, a cleaner mic. But they usually come bundled with a vendor's launcher, need an
+account, and work best (or only) with that vendor's hardware.
+
+Mixey aims to give you the same everyday tools:
+
+- **Open source** (GPL-3.0): you can read, change and build every line.
+- **Works with any headset, speakers or mic.**
+- **No account, no telemetry, no launcher.** It is a small background process plus a mixer window.
+- **Windows and Linux.**
+
+## Features
+
+| Feature | What it does | Status |
+|---|---|---|
+| Channels | Game, Chat, Media, Aux and Mic, each with its own volume and mute | Engine done |
+| Mix slider | Balance any two channels against each other (like ChatMix, on any headset) | Engine done |
+| Routing matrix | Every channel can go to every output mix at its own level | Engine done |
+| Mic noise suppression | Removes fans, hum and background noise from your mic (RNNoise) | Done |
+| Chat noise suppression | The same, applied to your friends' voices | Done (as a channel effect) |
+| Parametric EQ | Up to 16 bands per channel: peaking, shelves, high/low pass, notch, band pass | Done |
+| Headphone EQ import | Load Equalizer APO / AutoEQ `ParametricEQ.txt` files | Done |
+| Noise gate | Silences the room between your words, with hysteresis, hold and range | Done |
+| Compressor and limiter | Evens out loud and quiet speech; stops clipping | Done |
+| Presets | Save and share per-channel settings as small TOML files | Done |
+| Streamer mode | A separate mix for your stream, independent of what you hear | Engine done, no UI yet |
+| Desktop app | Mixer window with channel strips, meters, EQ curve; tray icon | Planned |
+| Voice changer | Deeper or higher voice, robot, radio and more, live on your mic | Planned |
+| Better noise suppression | DeepFilterNet, for keyboard clicks and voices in the background | Planned |
+| Linux (PipeWire) | Mixey's own virtual devices with no driver needed | Planned |
+| Spatial audio | Virtual surround for headphones | Planned (later) |
+| Mixey's own Windows driver | Named "Mixey" devices without a third-party cable | Planned (separate track) |
+
+## How it works
+
+```
+  apps                     Mixey channels                 output mixes
+ ──────                    ──────────────                 ────────────
+ game      ─▶ virtual ─▶  Game  ─[EQ]──────────────┐
+ Discord   ─▶ devices ─▶  Chat  ─[denoise, EQ]─────┤      ┌▶ Personal ─▶ your headset
+ Spotify   ─▶         ─▶  Media ─[EQ]──────────────┼─ ▶ ──┼▶ Stream   ─▶ OBS / streaming
+ other     ─▶         ─▶  Aux   ─[EQ]──────────────┤      └▶ Mic      ─▶ virtual mic for Discord
+ your mic  ──────────────▶ Mic   ─[denoise, gate, EQ, compressor, limiter]
 ```
 
-Device arguments take `default`, a device id, or part of the device name.
+1. **Apps play into virtual audio devices**, one per channel. Windows lets you choose the output
+   device per app in *Settings → System → Sound → Volume mixer* (or *App volume and device
+   preferences* on Windows 10).
+2. **Mixey captures each virtual device**, runs that channel's effects, and sums the channels into
+   output mixes through a gain matrix. The mix slider is simply two linked cells of that matrix.
+3. **Mixey plays each mix to a real device**: the personal mix to your headset, the mic mix to a
+   virtual cable that Discord or Teams uses as its microphone, and later the stream mix to OBS.
 
-## Layout
+### Where the virtual devices come from
 
-| Crate | Purpose |
+Windows apps can only play to audio devices, and creating new audio devices on Windows needs a
+kernel driver. Drivers must be signed by Microsoft, which costs money and paperwork, so Mixey
+works in two stages:
+
+- **Today:** Mixey uses virtual cables you install yourself:
+  [VB-Audio Virtual Cable](https://vb-audio.com/Cable/) (donationware; extra cables come as
+  separate packs), [Virtual Audio Cable](https://vac.muzychenko.net/en/) (commercial), or the
+  virtual inputs of
+  [Voicemeeter](https://vb-audio.com/Voicemeeter/). `mixey devices` marks the ones it recognises.
+- **Later:** Mixey's own driver, based on Microsoft's open SysVAD sample, creating "Mixey Game",
+  "Mixey Chat" and so on. Until it can be signed it will only install on PCs in Windows
+  test-signing mode, so the cable route stays supported.
+
+On Linux none of this is needed: PipeWire lets a normal program create virtual devices.
+
+## Getting started (Windows)
+
+> There is no installer yet. You need [Rust](https://rustup.rs) to build Mixey (see
+> [Building from source](#building-from-source)). Commands below assume you are in the repository
+> folder and have run `cargo build --release`; the program is `target\release\mixey.exe`.
+
+### 1. See your devices
+
+```powershell
+target\release\mixey.exe devices
+```
+
+```
+Capture (inputs):
+  Microphone (USB Headset)  [default]
+  CABLE Output (VB-Audio Virtual Cable)  [VB-Cable]
+Playback (outputs):
+  Headphones (USB Headset)  [default]
+  CABLE Input (VB-Audio Virtual Cable)  [VB-Cable]
+```
+
+### 2. Clean up your mic for Discord
+
+Install VB-Cable, then run your mic through Mixey's mic chain into the cable:
+
+```powershell
+target\release\mixey.exe route --channel mic --from "Microphone (USB" --to "CABLE Input" --preset presets\clean-mic.toml
+```
+
+In Discord, set **Input Device** to **CABLE Output (VB-Audio Virtual Cable)**. Your friends now
+hear your mic after noise suppression, gate, EQ and compression.
+
+### 3. Or EQ your game audio
+
+Send the game to the cable (Windows *Volume mixer* → the game → *Output device* → *CABLE Input*),
+then:
+
+```powershell
+target\release\mixey.exe route --channel game --from "CABLE Output" --to "Headphones" --preset presets\footsteps.toml
+```
+
+`mixey route` shows a live level meter. Press **Ctrl+C** to stop.
+
+> One `route` handles one channel today. Running several channels at once, each to its own
+> device, arrives with the background service and desktop app.
+
+## Command-line reference
+
+### `mixey devices`
+
+Lists capture and playback devices, marks the defaults and any recognised virtual cables
+(VB-Cable, Voicemeeter, Virtual Audio Cable).
+
+### `mixey route`
+
+Routes one capture device through one Mixey channel to one playback device.
+
+| Option | Meaning |
 |---|---|
-| `mixey-core` | Engine: channels, routing matrix, balance, lock-free controls, meters |
-| `mixey-dsp` | EQ, gate, compressor, limiter (planned) |
-| `mixey-denoise` | Noise suppression |
-| `mixey-presets` | Preset files and EQ import (planned) |
-| `mixey-host` | OS boundary: device and stream traits, block pump, cable detection |
-| `mixey-host-win` | WASAPI capture and playback |
-| `mixey-host-pw` | PipeWire on Linux (planned) |
-| `mixey-daemon` | The `mixey` engine process |
+| `--channel <game\|chat\|media\|aux\|mic>` | Channel the input feeds (default `game`). The mic channel plays its *mic mix*; others play the *personal mix*. |
+| `--from <device>` | Capture device: `default`, a device id, or any part of its name (case-insensitive). |
+| `--to <device>` | Playback device, matched the same way. |
+| `--preset <file.toml>` | Mixey preset; its section for this channel sets the effects. |
+| `--eq <file.txt>` | Equalizer APO / AutoEQ file; replaces the preset's EQ for this channel. |
+| `--denoise` | Turn on RNNoise for this channel even if the preset does not. |
+| `--volume <0.0-4.0>` | Channel volume; 1.0 is unchanged, 4.0 is +12 dB. |
+| `--seconds <n>` | Stop after *n* seconds instead of waiting for Ctrl+C. |
+
+### `mixey check <file>`
+
+Validates a preset (`.toml`) or an Equalizer APO / AutoEQ file (anything else) without touching
+audio, and prints the effect chain, every EQ band and the combined EQ response at the octave
+centres. Use it to see exactly what an imported file will do.
+
+## Presets
+
+A preset is a small [TOML](https://toml.io) file with one section per channel (`game`, `chat`,
+`media`, `aux`, `mic`). Every section and every setting is optional; anything left out uses its
+default. Two examples ship in [`presets/`](presets/):
+
+- [`clean-mic.toml`](presets/clean-mic.toml): noise suppression, gate, EQ and compression for
+  voice chat.
+- [`footsteps.toml`](presets/footsteps.toml): a competitive-shooter game EQ, plus denoise on chat.
+
+```toml
+name = "Clean mic"
+
+[channels.mic]
+denoise = "rnnoise"          # "rnnoise" or "off"
+limiter_ceiling_db = -1.0    # final peak limiter (optional)
+
+[channels.mic.gate]
+threshold_db = -45.0         # opens above this level
+hysteresis_db = 6.0          # closes 6 dB below it, so it does not chatter
+hold_ms = 120.0
+release_ms = 150.0
+range_db = -40.0             # how far it turns the room down when closed
+
+[channels.mic.eq]
+preamp_db = 0.0
+bands = [
+  { kind = "high_pass", freq_hz = 90.0 },
+  { kind = "peaking",   freq_hz = 3500.0, q = 1.0, gain_db = 2.5 },
+]
+
+[channels.mic.compressor]
+threshold_db = -22.0
+ratio = 3.0
+knee_db = 6.0
+attack_ms = 5.0
+release_ms = 100.0
+makeup_db = 4.0
+```
+
+**Effect order** is always: denoise → gate → EQ → compressor → limiter.
+
+**EQ band kinds:** `peaking`, `low_shelf`, `high_shelf`, `low_pass`, `high_pass`, `notch`,
+`band_pass`. Each band has `freq_hz`, `q` (default 0.707) and `gain_db` (used by peaking and
+shelves), and can be switched off with `enabled = false`.
+
+## Importing headphone EQ from AutoEQ
+
+[AutoEQ](https://github.com/jaakkopasanen/AutoEq) publishes correction EQ for thousands of
+headphones. Download the `ParametricEQ.txt` for your model and use it directly:
+
+```powershell
+target\release\mixey.exe check "Sennheiser HD 650 ParametricEQ.txt"
+target\release\mixey.exe route --channel game --from "CABLE Output" --to "Headphones" --eq "Sennheiser HD 650 ParametricEQ.txt"
+```
+
+Any Equalizer APO configuration works too. Mixey imports `Preamp:` and `Filter:` lines (types
+PK, LS/LSC, HS/HSC, LP/LPQ, HP/HPQ, NO, BP, with `Q` or `BW Oct`). Anything it cannot reproduce
+exactly (per-channel sections, `GraphicEQ:`, includes, all-pass filters) is skipped and listed, so
+you always know when the result differs.
+
+## Linux
+
+Planned, not built yet. Mixey will use PipeWire to create its own "Mixey Game", "Mixey Chat"
+(and so on) devices and a "Mixey Mic" source, with no driver or cable. The engine, effects and
+presets are already platform-independent and are tested on Linux in CI.
+
+## Latency and CPU
+
+- The engine works in 10 ms blocks at 48 kHz.
+- RNNoise adds a constant 10 ms on any channel that uses it. The gate, EQ, compressor and limiter
+  add no delay.
+- RNNoise is designed to be light on the CPU. Measured figures per channel will be published
+  alongside the DeepFilterNet option.
+- RNNoise is excellent on fans, hum and steady background noise, but weak on broadband hiss and
+  keyboard clicks. A DeepFilterNet option is planned for those.
+
+## Roadmap
+
+1. **Effects and presets:** done (EQ, gate, compressor, limiter, presets, AutoEQ import).
+2. **Everyday Windows use:** several channels and outputs at once, capture from any playback
+   device (loopback), clock-drift correction between devices, per-app routing from Mixey itself.
+3. **Background service and desktop app:** a headless `mixey` service plus a mixer window and tray
+   icon (Tauri, Material design), with channel strips, meters, an EQ curve editor and presets.
+4. **Voice changer:** pitch shift that still sounds human, plus robot, radio, echo and more.
+5. **Streamer mode** in the app: a separate stream mix as its own device for OBS.
+6. **DeepFilterNet** noise suppression.
+7. **Linux** through PipeWire.
+8. **Mixey's own Windows driver** (separate track).
+9. **Spatial audio** for headphones.
+
+## FAQ
+
+**Do I need SteelSeries hardware or software?** No. Mixey works with any audio device and does
+not use or need any SteelSeries software.
+
+**Can I run it next to Sonar?** Yes, but don't stack two mixers on the same audio: if a channel
+goes through both, effects and volume changes apply twice. Pick one for each app.
+
+**Is VB-Cable required?** On Windows, some virtual device is needed until Mixey has its own
+driver. VB-Cable is the easiest free option; Virtual Audio Cable and Voicemeeter work too.
+
+**Why GPL?** So that Mixey and any improvements to it stay open.
+
+**Does it phone home?** No. Mixey makes no network connections.
+
+## Building from source
+
+Requirements: [Rust](https://rustup.rs) 1.85 or newer. On Windows, the MSVC build tools that
+`rustup` offers to install.
+
+```sh
+git clone https://github.com/Mica-Technologies/Mixey.git
+cd Mixey
+cargo build --release          # builds target/release/mixey(.exe)
+cargo test --workspace         # runs the test suite
+```
+
+### Repository layout
+
+| Path | Purpose |
+|---|---|
+| `crates/mixey-core` | The engine: channels, routing matrix, balance, lock-free controls, meters |
+| `crates/mixey-dsp` | Parametric EQ (RBJ biquads), noise gate, compressor, limiter |
+| `crates/mixey-denoise` | Noise suppression (RNNoise via the pure-Rust `nnnoiseless`) |
+| `crates/mixey-presets` | Preset files (TOML) and Equalizer APO / AutoEQ import |
+| `crates/mixey-host` | Operating-system boundary: device and stream traits, cable detection, block pump |
+| `crates/mixey-host-win` | Windows audio (WASAPI shared mode, event-driven) |
+| `crates/mixey-host-pw` | Linux audio through PipeWire (planned) |
+| `crates/mixey-daemon` | The `mixey` program |
+| `presets/` | Example presets |
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome. Please open an issue first for anything large,
+so we can agree on the approach.
+
+A few rules keep the audio glitch-free:
+
+- **Nothing on the audio thread may allocate, lock, block, log or do I/O.** That covers
+  `Engine::process`, every `Processor::process`, and the host callbacks. `mixey-core` has a test
+  that fails if `Engine::process` allocates.
+- **Controls go through atomics.** The UI side changes settings through a control handle; the
+  audio side reads them once per block.
+- **Only `mixey-host-*` crates talk to the operating system.**
+- Run `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings` and
+  `cargo test --workspace` before sending a pull request. CI runs all three on Windows and Linux.
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+Mixey is free software under the [GNU General Public License v3.0 or later](LICENSE).
 
-Mixey is not affiliated with SteelSeries. "Sonar" and "ChatMix" are SteelSeries trademarks and are
-named here only to describe compatibility of purpose.
+Mixey is an independent project, not affiliated with or endorsed by SteelSeries, VB-Audio or
+anyone else named here. Product names are trademarks of their owners and are mentioned only to
+describe compatibility.
