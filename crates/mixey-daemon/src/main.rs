@@ -177,10 +177,7 @@ fn check(path: &Path) -> Result<()> {
         let preset = Preset::load(path).with_context(|| format!("reading {}", path.display()))?;
         println!("Preset {:?}", preset.name.as_deref().unwrap_or("(unnamed)"));
         for (name, channel) in &preset.channels {
-            let stages: Vec<_> = chain::build_chain(channel, name == "mic", SAMPLE_RATE)
-                .iter()
-                .map(|s| s.label)
-                .collect();
+            let stages = chain::build_chain(channel, name == "mic", SAMPLE_RATE).labels();
             println!("  {name}: {}", stages.join(" -> "));
             if let Some(eq) = &channel.eq {
                 print_eq(eq);

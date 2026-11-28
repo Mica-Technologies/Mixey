@@ -20,14 +20,21 @@
 //! ratio = 3.0
 //! ```
 //!
-//! Effects in a channel always run in this order: denoise, gate, EQ, compressor, limiter. Any
-//! section can be left out; settings left out of a section take their defaults.
+//! Effects in a channel always run in this order: denoise, gate, voice, EQ, compressor,
+//! limiter. Any section can be left out; settings left out of a section take their defaults.
+//!
+//! ```toml
+//! [channels.mic.voice]
+//! style = "deep"           # deep, higher, chipmunk, monster, robot, radio, cave
+//! pitch_semitones = -3.0   # any setting overrides the style's
+//! ```
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
 use mixey_dsp::{CompressorSettings, EqSettings, GateSettings};
+use mixey_voice::VoiceSpec;
 use serde::{Deserialize, Serialize};
 
 /// Channel names a preset may use, matching the default layout.
@@ -48,6 +55,10 @@ pub struct ChannelPreset {
     pub denoise: DenoiseChoice,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate: Option<GateSettings>,
+    /// Voice changer: a `style` (deep, higher, chipmunk, monster, robot, radio, cave) and/or
+    /// individual settings, which override the style's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<VoiceSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eq: Option<EqSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

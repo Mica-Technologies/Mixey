@@ -19,6 +19,7 @@ mixey-denoise.workspace = true
 mixey-dsp.workspace = true
 mixey-host.workspace = true
 mixey-presets.workspace = true
+mixey-voice.workspace = true
 serde = { version = "1.0.229", features = ["derive"] }
 toml = "1.2.3"
 

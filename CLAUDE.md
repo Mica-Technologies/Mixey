@@ -25,7 +25,11 @@ cargo test -p mixey-core balance_fades_the_other_channel_only_in_its_mix
 # Lint and format (CI runs both on Windows and Linux)
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings
+# (A Linux cross-lint from Windows fails in mixey-voice's C++ build script: there is no Linux
+# C++ compiler locally. CI's ubuntu job is the Linux check.)
+
+# Voice changer CPU and latency figures (ignored test)
+cargo test --release -p mixey-voice -- --ignored --nocapture
 
 # Run locally
 cargo run --release -p mixey-daemon -- devices
@@ -45,6 +49,13 @@ cargo run --release -p mixey-daemon -- run --config sessions/my-session.toml --m
 - `mixey-denoise`: `Rnnoise` (nnnoiseless), constant 480-frame delay through an internal FIFO.
 - `mixey-presets`: TOML `Preset` (per-channel `ChannelPreset`) and `parse_apo` for Equalizer
   APO / AutoEQ text.
+- `mixey-voice`: `VoiceChanger` (mono, on the mic) = Signalsmith Stretch pitch/formant shift
+  (2048/512 block/hop, about 43 ms) + ring mod + telephone band + tanh drive + echo.
+  `VoiceStyle` presets, `VoiceSpec` (style plus overrides, as in TOML), `VoiceControl` for
+  live changes. The C++ library is vendored under `vendor/` (MIT, see `VENDORED.md`) and reached
+  through `shim/stretch_shim.cpp`, compiled by `cc`, with hand-written `extern "C"`
+  declarations in `src/stretch.rs`. Do not switch to bindgen: it needs libclang, which this PC
+  and some CI images lack. Every shim function is `noexcept` and catches C++ exceptions.
 - `mixey-host`: `AudioHost`/`Stream` traits, `CableKind::detect`, `DriftReader` and `Pump`.
   - `DriftReader` reads a ring buffer through a 64-tap Kaiser-windowed sinc (1024 phases) at a
     ratio steered by a slow PI loop on the mean buffer fill; it primes before playing and trims
@@ -55,14 +66,17 @@ cargo run --release -p mixey-daemon -- run --config sessions/my-session.toml --m
     devices' threads.
 - `mixey-host-win`: WASAPI event-driven shared mode with `AUTOCONVERTPCM`; each stream owns a
   thread that opens its COM objects. Capturing a render endpoint is loopback; capture timeouts
-  are non-fatal because idle loopback endpoints deliver nothing.
+  are non-fatal because idle loopback endpoints deliver nothing. Render streams prefill their
+  buffer with silence before starting; without it the first event pulls several engine blocks
+  at once and causes a start-up underrun.
 - `mixey-daemon`: the `mixey` CLI (`devices`, `run`, `route`, `check`).
   - `session.rs`: session TOML and `plan()`, which resolves devices and rejects feedback loops
     and shared outputs. Pure, unit-tested against fake device lists.
   - `runner.rs`: opens the streams, builds the engine, prints status, and applies live stdin
     commands (`apply_command`). `route` is just a one-channel session.
-  - `chain.rs`: builds effect chains in the fixed order denoise → gate → EQ → compressor →
-    limiter.
+  - `chain.rs`: builds effect chains in the fixed order denoise → gate → voice → EQ →
+    compressor → limiter. The mic always gets a (switched-off) voice stage, so `voice <style>`
+    works live.
 
 ## Conventions & gotchas
 

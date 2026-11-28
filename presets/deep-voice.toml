@@ -1,0 +1,29 @@
+# The clean-mic chain plus a deeper voice. Switch voices live in `mixey run` with
+# `voice <style>` (deep, higher, chipmunk, monster, robot, radio, cave) or `voice off`.
+
+name = "Deep voice"
+
+[channels.mic]
+denoise = "rnnoise"
+limiter_ceiling_db = -1.0
+
+[channels.mic.gate]
+threshold_db = -45.0
+range_db = -40.0
+
+# A style, with any setting overriding it. Formants stay in place by default, so the voice
+# sounds lower without sounding slowed down.
+[channels.mic.voice]
+style = "deep"
+pitch_semitones = -4.0
+
+[channels.mic.eq]
+bands = [
+  { kind = "high_pass", freq_hz = 70.0 },
+  { kind = "peaking", freq_hz = 3500.0, q = 1.0, gain_db = 2.0 },
+]
+
+[channels.mic.compressor]
+threshold_db = -22.0
+ratio = 3.0
+makeup_db = 4.0

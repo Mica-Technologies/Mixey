@@ -294,6 +294,15 @@ fn render_loop(
         .map_err(|e| err("buffer size", e))? as usize;
     let mut samples = vec![0.0f32; frames * FRAME_CHANNELS];
     let mut bytes = vec![0u8; frames * FRAME_CHANNELS * 4];
+    // Prefill the device buffer with silence before starting. Otherwise the first event asks
+    // for the whole buffer at once, the source runs several engine blocks back to back, and
+    // outruns inputs that have only just primed (one underrun at start-up).
+    let space = client
+        .get_available_space_in_frames()
+        .map_err(|e| err("playback space", e))? as usize;
+    render
+        .write_to_device(&bytes[..space.min(frames) * FRAME_CHANNELS * 4], None)
+        .map_err(|e| err("playback prefill", e))?;
     client
         .start_stream()
         .map_err(|e| err("start playback", e))?;

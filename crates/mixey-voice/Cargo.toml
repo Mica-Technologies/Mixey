@@ -1,0 +1,19 @@
+[package]
+name = "mixey-voice"
+description = "Mixey voice changer: formant-preserving pitch shift, robot, radio and echo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+build = "build.rs"
+
+[features]
+serde = ["dep:serde"]
+
+[dependencies]
+mixey-core.workspace = true
+mixey-dsp.workspace = true
+serde = { version = "1.0.229", features = ["derive"], optional = true }
+
+[build-dependencies]
+cc = "1"

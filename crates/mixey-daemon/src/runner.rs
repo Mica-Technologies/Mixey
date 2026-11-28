@@ -14,6 +14,7 @@ use mixey_host::{
     AudioHost, DriftReader, DriftStats, Pump, PumpInput, PumpOutput, Stream, rtrb::RingBuffer,
 };
 use mixey_presets::{ChannelPreset, DenoiseChoice, Preset, parse_apo};
+use mixey_voice::{VoiceControl, VoiceSettings, VoiceStyle};
 
 use crate::chain::build_chain;
 use crate::session::{self, CHANNELS, MIXES, SessionConfig, channel_index, mix_index};
@@ -77,12 +78,16 @@ pub fn run_session(
 
     let (mut engine, control) = Engine::new(EngineConfig::sonar_layout(SAMPLE_RATE))?;
     let mut summaries = Vec::new();
+    let mut mic_voice = None;
     for input in &plan.inputs {
         let name = CHANNELS[input.channel];
         let settings = channel_settings(config, preset.as_ref(), name)?;
-        let stages = build_chain(&settings, name == "mic", SAMPLE_RATE);
-        let labels: Vec<&str> = stages.iter().map(|s| s.label).collect();
-        for stage in stages {
+        let chain = build_chain(&settings, name == "mic", SAMPLE_RATE);
+        let labels = chain.labels();
+        if name == "mic" {
+            mic_voice = chain.voice.clone();
+        }
+        for stage in chain.stages {
             engine
                 .push_processor(input.channel, stage.processor)
                 .map_err(|_| anyhow!("bad channel"))?;
@@ -217,7 +222,7 @@ pub fn run_session(
             }
         }
         while let Ok(line) = commands.try_recv() {
-            match apply_command(&line, &control) {
+            match apply_command(&line, &control, mic_voice.as_ref()) {
                 Ok(Reply::Quit) => running.store(false, Ordering::Relaxed),
                 Ok(Reply::Text(text)) => {
                     if !text.is_empty() {
@@ -317,9 +322,61 @@ Commands:
   mute-mix <mix>              unmute-mix <mix>
   balance <-1..1>             game/chat balance in the personal mix (0 = both full)
   send <mix> <channel> <0-4>  how much of a channel goes into a mix
+  voice <style>               change your voice: deep, higher, chipmunk, monster, robot,
+                              radio, cave
+  voice pitch <semitones>     pitch shift (-24..24); also `voice formant <semitones>`
+  voice off                   your normal voice
   status                      show every setting
   quit
 Channels: game, chat, media, aux, mic. Mixes: personal, stream, mic.";
+
+/// Handles `voice ...` against the mic's voice changer.
+fn voice_command<'a>(
+    mut words: impl Iterator<Item = &'a str>,
+    voice: Option<&VoiceControl>,
+) -> Result<String> {
+    let voice =
+        voice.ok_or_else(|| anyhow!("the voice changer needs a mic input in the session"))?;
+    let describe = |s: VoiceSettings| {
+        if !s.enabled {
+            "voice off".to_owned()
+        } else {
+            format!(
+                "voice: pitch {:+.1} st, formant {:+.1} st{}{}{}{}",
+                s.pitch_semitones,
+                s.formant_semitones,
+                if s.preserve_formants {
+                    ""
+                } else {
+                    ", formants follow pitch"
+                },
+                if s.ring_hz > 0.0 { ", robot" } else { "" },
+                if s.radio { ", radio" } else { "" },
+                if s.echo_ms > 0.0 { ", echo" } else { "" },
+            )
+        }
+    };
+    match words.next() {
+        None => {}
+        Some("off") => voice.apply(&VoiceSettings::off()),
+        Some(which @ ("pitch" | "formant")) => {
+            let value = number(words.next(), "semitones")?;
+            let mut s = voice.settings();
+            s.enabled = true;
+            if which == "pitch" {
+                s.pitch_semitones = value;
+            } else {
+                s.formant_semitones = value;
+            }
+            voice.apply(&s);
+        }
+        Some(style) => {
+            let style: VoiceStyle = style.parse().map_err(|e: String| anyhow!(e))?;
+            voice.apply(&style.settings());
+        }
+    }
+    Ok(describe(voice.settings()))
+}
 
 fn number(token: Option<&str>, what: &str) -> Result<f32> {
     let token = token.ok_or_else(|| anyhow!("missing {what}"))?;
@@ -332,8 +389,12 @@ fn number(token: Option<&str>, what: &str) -> Result<f32> {
     Ok(value)
 }
 
-/// Applies one typed command to the running engine.
-pub fn apply_command(line: &str, control: &EngineControl) -> Result<Reply> {
+/// Applies one typed command to the running engine (and the mic's voice changer, if any).
+pub fn apply_command(
+    line: &str,
+    control: &EngineControl,
+    voice: Option<&VoiceControl>,
+) -> Result<Reply> {
     let mut words = line.split_whitespace();
     let Some(command) = words.next() else {
         return Ok(Reply::Text(String::new()));
@@ -386,6 +447,7 @@ pub fn apply_command(line: &str, control: &EngineControl) -> Result<Reply> {
                 control.send(mix, channel).unwrap_or(0.0)
             )
         }
+        "voice" => voice_command(words, voice)?,
         "status" => {
             let mut lines = Vec::new();
             for (c, name) in CHANNELS.iter().enumerate() {
@@ -431,23 +493,23 @@ mod tests {
     #[test]
     fn commands_change_the_engine() {
         let c = control();
-        apply_command("vol game 0.5", &c).unwrap();
+        apply_command("vol game 0.5", &c, None).unwrap();
         assert_eq!(c.channel_gain(0), Some(0.5));
-        apply_command("mute chat", &c).unwrap();
+        apply_command("mute chat", &c, None).unwrap();
         assert_eq!(c.channel_muted(1), Some(true));
-        apply_command("unmute chat", &c).unwrap();
+        apply_command("unmute chat", &c, None).unwrap();
         assert_eq!(c.channel_muted(1), Some(false));
-        apply_command("balance -0.25", &c).unwrap();
+        apply_command("balance -0.25", &c, None).unwrap();
         assert_eq!(c.balance(0), Some(-0.25));
-        apply_command("send personal mic 0.3", &c).unwrap();
+        apply_command("send personal mic 0.3", &c, None).unwrap();
         assert_eq!(c.send(0, 4), Some(0.3));
-        apply_command("mute-mix stream", &c).unwrap();
+        apply_command("mute-mix stream", &c, None).unwrap();
         assert!(
-            matches!(apply_command("status", &c), Ok(Reply::Text(t)) if t.contains("balance -0.25"))
+            matches!(apply_command("status", &c, None), Ok(Reply::Text(t)) if t.contains("balance -0.25"))
         );
-        assert_eq!(apply_command("quit", &c).unwrap(), Reply::Quit);
+        assert_eq!(apply_command("quit", &c, None).unwrap(), Reply::Quit);
         assert_eq!(
-            apply_command("   ", &c).unwrap(),
+            apply_command("   ", &c, None).unwrap(),
             Reply::Text(String::new())
         );
     }
@@ -463,7 +525,22 @@ mod tests {
             "send personal",
             "dance",
         ] {
-            assert!(apply_command(line, &c).is_err(), "{line}");
+            assert!(apply_command(line, &c, None).is_err(), "{line}");
         }
+    }
+
+    #[test]
+    fn voice_commands_drive_the_voice_changer() {
+        let c = control();
+        let (_, voice) =
+            mixey_voice::VoiceChanger::new(&VoiceSettings::off(), SAMPLE_RATE).unwrap();
+        apply_command("voice deep", &c, Some(&voice)).unwrap();
+        assert_eq!(voice.settings(), VoiceStyle::Deep.settings());
+        apply_command("voice pitch 3", &c, Some(&voice)).unwrap();
+        assert_eq!(voice.settings().pitch_semitones, 3.0);
+        apply_command("voice off", &c, Some(&voice)).unwrap();
+        assert!(!voice.settings().enabled);
+        assert!(apply_command("voice opera", &c, Some(&voice)).is_err());
+        assert!(apply_command("voice deep", &c, None).is_err());
     }
 }

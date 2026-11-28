@@ -63,7 +63,7 @@ Mixey aims to give you the same everyday tools:
 | Loopback inputs | Any playback device (such as a cable's input side) can feed a channel | Done; awaiting a live signal check with a cable |
 | Streamer mode | A separate mix for your stream, independent of what you hear | Works in session files; no UI yet |
 | Desktop app | Mixer window with channel strips, meters, EQ curve; tray icon | Planned |
-| Voice changer | Deeper or higher voice, robot, radio and more, live on your mic | Planned |
+| Voice changer | Deeper or higher voice that still sounds human, chipmunk, monster, robot, radio, echo; switch live | Done (command line) |
 | Better noise suppression | DeepFilterNet, for keyboard clicks and voices in the background | Planned |
 | Linux (PipeWire) | Mixey's own virtual devices with no driver needed | Planned |
 | Spatial audio | Virtual surround for headphones | Planned (later) |
@@ -187,6 +187,7 @@ While it runs, type commands and press Enter:
 | `mute-mix stream` / `unmute-mix stream` | Mute a whole mix |
 | `balance -0.5` | Game/chat balance: -1 only game, 0 both full, 1 only chat |
 | `send personal mic 0.3` | How much of a channel goes into a mix (here: hear yourself) |
+| `voice deep` / `voice off` | Change your voice (see [Voice changer](#voice-changer)) |
 | `status` | Show every setting |
 | `quit` | Stop |
 
@@ -276,11 +277,57 @@ release_ms = 100.0
 makeup_db = 4.0
 ```
 
-**Effect order** is always: denoise → gate → EQ → compressor → limiter.
+**Effect order** is always: denoise → gate → voice → EQ → compressor → limiter. (See
+[Voice changer](#voice-changer) for the `voice` section.)
 
 **EQ band kinds:** `peaking`, `low_shelf`, `high_shelf`, `low_pass`, `high_pass`, `notch`,
 `band_pass`. Each band has `freq_hz`, `q` (default 0.707) and `gain_db` (used by peaking and
 shelves), and can be switched off with `enabled = false`.
+
+## Voice changer
+
+Mixey can change your voice live, on the mic channel, before Discord or your stream hears it.
+
+| Style | Sounds like |
+|---|---|
+| `deep` | A lower voice that still sounds natural (pitch down, formants kept in place) |
+| `higher` | A higher voice that still sounds natural |
+| `chipmunk` | Sped-up cartoon voice (formants move with the pitch) |
+| `monster` | Very low and gritty |
+| `robot` | Metallic, ring-modulated |
+| `radio` | Walkie-talkie: telephone band and a little distortion |
+| `cave` | Echo |
+
+The pitch shifter keeps the *formants* (the resonances that make a voice sound like a particular
+person, rather than its pitch) where they were, so `deep` sounds like a deeper voice rather
+than a slowed-down recording. It is built on
+[Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch).
+
+**Live:** in `mixey run` or `mixey route --channel mic`, type `voice deep`, `voice robot`,
+`voice pitch -3`, `voice formant 2` or `voice off`. The mic channel always has a voice changer
+ready, switched off until you use it.
+
+**In a preset:** add a `voice` section to the mic channel. Pick a style and override any
+setting:
+
+```toml
+[channels.mic.voice]
+style = "deep"
+pitch_semitones = -4.0       # -24 .. 24 (12 = one octave)
+formant_semitones = -2.0     # -12 .. 12: negative sounds bigger, positive smaller
+preserve_formants = true     # false gives the chipmunk sound
+ring_hz = 0.0                # robot: ring-modulation frequency (0 = off), with ring_mix 0 .. 1
+radio = false                # telephone-band filter
+drive = 0.0                  # saturation 0 .. 1
+echo_ms = 0.0                # echo delay (0 = off), with echo_feedback 0 .. 0.9 and echo_mix 0 .. 1
+```
+
+[`presets/deep-voice.toml`](presets/deep-voice.toml) is the clean-mic chain plus a deep voice.
+The voice changer runs after noise suppression and the gate, so the gate still reacts to your
+real voice.
+
+**Cost:** pitch shifting adds about 43 ms of delay and used under 1% of one CPU core in our
+measurement. Robot, radio and echo add no delay and almost no CPU.
 
 ## Importing headphone EQ from AutoEQ
 
@@ -328,7 +375,8 @@ presets are already platform-independent and are tested on Linux in CI.
    itself, lower latency.
 3. **Background service and desktop app:** a headless `mixey` service plus a mixer window and tray
    icon (Tauri, Material design), with channel strips, meters, an EQ curve editor and presets.
-4. **Voice changer:** pitch shift that still sounds human, plus robot, radio, echo and more.
+4. **Voice changer:** done on the command line (pitch and formant shift, robot, radio, echo,
+   live switching). Next: a push-to-talk-style hotkey and controls in the app.
 5. **Streamer mode** in the app: a separate stream mix as its own device for OBS.
 6. **DeepFilterNet** noise suppression.
 7. **Linux** through PipeWire.
@@ -352,8 +400,9 @@ driver. VB-Cable is the easiest free option; Virtual Audio Cable and Voicemeeter
 
 ## Building from source
 
-Requirements: [Rust](https://rustup.rs) 1.85 or newer. On Windows, the MSVC build tools that
-`rustup` offers to install.
+Requirements: [Rust](https://rustup.rs) 1.85 or newer, and a C++14 compiler for the voice
+changer: on Windows the MSVC build tools that `rustup` offers to install, on Linux `g++` or
+`clang++`.
 
 ```sh
 git clone https://github.com/Mica-Technologies/Mixey.git
@@ -370,6 +419,7 @@ cargo test --workspace         # runs the test suite
 | `crates/mixey-dsp` | Parametric EQ (RBJ biquads), noise gate, compressor, limiter |
 | `crates/mixey-denoise` | Noise suppression (RNNoise via the pure-Rust `nnnoiseless`) |
 | `crates/mixey-presets` | Preset files (TOML) and Equalizer APO / AutoEQ import |
+| `crates/mixey-voice` | Voice changer; vendors Signalsmith Stretch (MIT) behind a small C++ shim |
 | `crates/mixey-host` | Operating-system boundary: device and stream traits, cable detection, block pump |
 | `crates/mixey-host-win` | Windows audio (WASAPI shared mode, event-driven) |
 | `crates/mixey-host-pw` | Linux audio through PipeWire (planned) |
@@ -396,6 +446,10 @@ A few rules keep the audio glitch-free:
 ## License
 
 Mixey is free software under the [GNU General Public License v3.0 or later](LICENSE).
+
+It includes [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) and
+[Signalsmith Linear](https://github.com/Signalsmith-Audio/linear), both MIT licensed, in
+[`crates/mixey-voice/vendor`](crates/mixey-voice/vendor) with their licence files.
 
 Mixey is an independent project, not affiliated with or endorsed by SteelSeries, VB-Audio or
 anyone else named here. Product names are trademarks of their owners and are mentioned only to
