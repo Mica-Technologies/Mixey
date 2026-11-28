@@ -60,7 +60,7 @@ Mixey aims to give you the same everyday tools:
 | Compressor and limiter | Evens out loud and quiet speech; stops clipping | Done |
 | Presets | Save and share per-channel settings as small TOML files | Done |
 | Several devices at once | Every channel from its own device, every mix to its own device, clocks kept in sync | Done (`mixey run`) |
-| Loopback inputs | Any playback device (such as a cable's input side) can feed a channel | Done |
+| Loopback inputs | Any playback device (such as a cable's input side) can feed a channel | Done; awaiting a live signal check with a cable |
 | Streamer mode | A separate mix for your stream, independent of what you hear | Works in session files; no UI yet |
 | Desktop app | Mixer window with channel strips, meters, EQ curve; tray icon | Planned |
 | Voice changer | Deeper or higher voice, robot, radio and more, live on your mic | Planned |
