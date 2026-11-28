@@ -51,6 +51,20 @@ enum Command {
     ///   mixey route --channel mic --from default --to "CABLE Input" --preset presets/clean-mic.toml
     ///   mixey route --channel game --from "CABLE Input" --to "Headphones" --eq ParametricEQ.txt
     Route(RouteArgs),
+    /// List the apps that are playing sound and the device each one is pinned to.
+    Apps,
+    /// Send an app's sound to a playback device (Windows remembers it for that app).
+    ///
+    /// Examples:
+    ///   mixey route-app discord --to "CABLE-A Input"
+    ///   mixey route-app discord --to default
+    RouteApp {
+        /// The app: part of its name, or its id from `mixey apps`.
+        app: String,
+        /// Playback device ("default" puts the app back on the system default).
+        #[arg(long)]
+        to: String,
+    },
     /// Check a preset or an Equalizer APO / AutoEQ file and show what Mixey would use.
     Check {
         /// A Mixey preset (.toml) or an Equalizer APO / AutoEQ text file (.txt).
@@ -152,6 +166,8 @@ fn main() -> Result<()> {
             run(platform_host()?.as_ref(), &session, seconds)
         }
         Command::Route(args) => run(platform_host()?.as_ref(), &args.to_session(), args.seconds),
+        Command::Apps => list_apps(platform_host()?.as_ref()),
+        Command::RouteApp { app, to } => route_app(platform_host()?.as_ref(), &app, &to),
         Command::Check { file } => check(&file),
     }
 }
@@ -289,6 +305,55 @@ fn status_line(session: &RunningSession) -> String {
         parts.push(format!("overflow {overflow}"));
     }
     parts.join(" | ")
+}
+
+fn list_apps(host: &dyn AudioHost) -> Result<()> {
+    let devices = host.devices().context("listing devices")?;
+    let apps = host.apps()?;
+    if apps.is_empty() {
+        println!("No apps are playing sound right now.");
+    }
+    for app in apps {
+        let device = match &app.device_id {
+            None => "system default".to_owned(),
+            Some(id) => devices
+                .iter()
+                .find(|d| &d.id == id)
+                .map_or_else(|| id.clone(), |d| d.name.clone()),
+        };
+        println!("  {:<28} {:<14} -> {device}", app.name, app.id);
+    }
+    Ok(())
+}
+
+fn route_app(host: &dyn AudioHost, app: &str, to: &str) -> Result<()> {
+    let apps = host.apps()?;
+    let wanted = app.to_lowercase();
+    let found = apps
+        .iter()
+        .find(|a| a.id == app)
+        .or_else(|| {
+            apps.iter()
+                .find(|a| a.name.to_lowercase().contains(&wanted))
+        })
+        .with_context(|| format!("no app playing sound matches {app:?} (see `mixey apps`)"))?;
+    let device = if to.eq_ignore_ascii_case("default") {
+        None
+    } else {
+        let devices = host.devices().context("listing devices")?;
+        Some(
+            mixey_host::find_device(&devices, Direction::Render, to)
+                .with_context(|| format!("no playback device matches {to:?}"))?
+                .clone(),
+        )
+    };
+    host.route_app(&found.id, device.as_ref().map(|d| d.id.as_str()))?;
+    println!(
+        "{} -> {}",
+        found.name,
+        device.map_or("system default".to_owned(), |d| d.name)
+    );
+    Ok(())
 }
 
 fn is_apo_file(path: &Path) -> bool {

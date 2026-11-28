@@ -39,6 +39,7 @@ export interface SessionConfig {
 export interface InputSummary {
   channel: ChannelName;
   device: string;
+  device_id: string;
   loopback: boolean;
   effects: string[];
   latency_ms: number;
@@ -127,6 +128,13 @@ export interface ChannelEffects {
   limiter: boolean;
 }
 
+export interface AppRoute {
+  id: string;
+  name: string;
+  channel: ChannelName | null;
+  elsewhere: boolean;
+}
+
 export interface AppSettings {
   start_at_login: boolean;
   resume_on_launch: boolean;
@@ -197,6 +205,8 @@ export const api = {
   getSettings: () => invoke<AppSettings>("get_settings"),
   setSettings: (settings: AppSettings) => invoke<AppSettings>("set_settings", { settings }),
   takeStartupError: () => invoke<string | null>("take_startup_error"),
+  apps: () => invoke<AppRoute[]>("apps"),
+  routeApp: (appId: string, channel: string | null) => invoke<void>("route_app", { appId, channel }),
 };
 
 /** Linear gain to dB text. */

@@ -49,6 +49,11 @@ let config: SessionConfig = {
 };
 let summary: SessionSummary | null = null;
 let mockSettings = { start_at_login: false, resume_on_launch: true };
+const mockApps: { id: string; name: string; channel: "game" | "chat" | null; elsewhere: boolean }[] = [
+  { id: "101,102", name: "Discord", channel: "chat", elsewhere: false },
+  { id: "201", name: "Game", channel: "game", elsewhere: false },
+  { id: "301", name: "Music player", channel: null, elsewhere: false },
+];
 // `?demo` in the URL starts the preview already running (for screenshots).
 if (new URLSearchParams(window.location.search).has("demo")) {
   queueMicrotask(() => (summary = makeSummary(config)));
@@ -110,6 +115,7 @@ function makeSummary(c: SessionConfig): SessionSummary {
     inputs: Object.entries(c.inputs).map(([channel, id]) => ({
       channel: channel as SessionSummary["inputs"][number]["channel"],
       device: name(id),
+      device_id: id,
       loopback: devices.find((d) => d.id === id)?.direction === "render",
       effects: channel === "mic" ? ["RNNoise", "gate", "voice (off)", "EQ", "compressor", "limiter"] : [],
       latency_ms: channel === "mic" ? 61 : 51,
@@ -231,6 +237,13 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
         return null;
       case "import_eq_text":
         return { eq: { preamp_db: -3, bands: [{ enabled: true, kind: "low_shelf", freq_hz: 105, q: 0.7, gain_db: 4 }] }, warnings: ["(preview: file contents not parsed)"] };
+      case "apps":
+        return mockApps;
+      case "route_app": {
+        const app = mockApps.find((a) => a.id === args.appId);
+        if (app) app.channel = (args.channel as typeof app.channel) ?? null;
+        return null;
+      }
       case "get_settings":
         return mockSettings;
       case "set_settings":

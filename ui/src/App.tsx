@@ -31,6 +31,8 @@ import SetupDialog from "./components/SetupDialog";
 import EffectsDialog from "./components/EffectsDialog";
 import SavePresetDialog from "./components/SavePresetDialog";
 import SettingsDialog from "./components/SettingsDialog";
+import AppsDialog from "./components/AppsDialog";
+import AppsRounded from "@mui/icons-material/AppsRounded";
 import SettingsRounded from "@mui/icons-material/SettingsRounded";
 import BookmarkAddRounded from "@mui/icons-material/BookmarkAddRounded";
 import {
@@ -87,6 +89,7 @@ export default function App() {
   const [setupOpen, setSetupOpen] = useState(false);
   const [saveOpen, setSaveOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [appsOpen, setAppsOpen] = useState(() => new URLSearchParams(window.location.search).has("apps"));
   const [notice, setNotice] = useState<string | null>(null);
   // `?effects=<channel>` opens a channel's effects at start (used for preview screenshots).
   const [effectsFor, setEffectsFor] = useState<ChannelName | null>(
@@ -212,10 +215,15 @@ export default function App() {
                 Devices
               </Button>
               {running && (
-                <Tooltip describeChild title="Save the effects on every channel as a preset">
-                  <Button variant="outlined" startIcon={<BookmarkAddRounded />} onClick={() => setSaveOpen(true)}>
-                    Save preset
-                  </Button>
+                <Button variant="outlined" startIcon={<AppsRounded />} onClick={() => setAppsOpen(true)}>
+                  Apps
+                </Button>
+              )}
+              {running && (
+                <Tooltip title="Save the effects on every channel as a preset">
+                  <IconButton aria-label="Save preset" onClick={() => setSaveOpen(true)}>
+                    <BookmarkAddRounded />
+                  </IconButton>
                 </Tooltip>
               )}
               {running ? (
@@ -392,6 +400,8 @@ export default function App() {
       />
 
       <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+
+      <AppsDialog open={appsOpen} onClose={() => setAppsOpen(false)} inputs={summary?.inputs ?? []} />
 
       <SavePresetDialog
         open={saveOpen}

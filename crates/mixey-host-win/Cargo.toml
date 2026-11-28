@@ -10,3 +10,5 @@ rust-version.workspace = true
 mixey-core.workspace = true
 mixey-host.workspace = true
 wasapi = "0.27.0"
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_System_WinRT", "Win32_System_Threading", "Win32_Media_Audio"] }
+windows-core = "0.62.2"

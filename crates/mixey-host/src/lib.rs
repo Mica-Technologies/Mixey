@@ -58,6 +58,17 @@ pub trait Stream: Send {
     fn error(&self) -> Option<HostError>;
 }
 
+/// An application that is playing (or has played) audio, for routing it to a Mixey channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioApp {
+    /// Platform id used to route it (the process id on Windows).
+    pub id: String,
+    /// Display name, for example "Discord".
+    pub name: String,
+    /// The playback device this app is pinned to, or `None` when it follows the system default.
+    pub device_id: Option<String>,
+}
+
 /// Fills an output buffer of interleaved stereo samples. Runs on the audio thread.
 pub type RenderCallback = Box<dyn FnMut(&mut [f32]) + Send>;
 
@@ -81,6 +92,17 @@ pub trait AudioHost {
         sample_rate: u32,
         source: RenderCallback,
     ) -> Result<Box<dyn Stream>, HostError>;
+
+    /// Applications that play audio, with the device each one is pinned to.
+    fn apps(&self) -> Result<Vec<AudioApp>, HostError> {
+        Err(HostError::new("this platform cannot list apps yet"))
+    }
+
+    /// Sends an app's audio to `device_id` (a playback device), or back to the system default
+    /// with `None`. The choice is remembered by the operating system for that app.
+    fn route_app(&self, _app_id: &str, _device_id: Option<&str>) -> Result<(), HostError> {
+        Err(HostError::new("this platform cannot route apps yet"))
+    }
 }
 
 /// Finds a device by exact id, then by case-insensitive name substring.

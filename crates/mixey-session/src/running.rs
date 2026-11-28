@@ -73,6 +73,8 @@ fn channel_settings(
 pub struct InputSummary {
     pub channel: String,
     pub device: String,
+    /// The device's platform id (to match apps pinned to it).
+    pub device_id: String,
     pub loopback: bool,
     pub effects: Vec<String>,
     /// Estimated time from the input device to the master output.
@@ -275,6 +277,7 @@ impl RunningSession {
             .map(|(input, (effects, effect_ms))| InputSummary {
                 channel: CHANNELS[input.channel].to_owned(),
                 device: input.device.name.clone(),
+                device_id: input.device.id.clone(),
                 loopback: input.loopback,
                 effects,
                 latency_ms: base_ms + effect_ms,

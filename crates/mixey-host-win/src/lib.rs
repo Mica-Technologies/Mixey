@@ -9,6 +9,8 @@
 
 #![cfg(windows)]
 
+pub mod apps;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -16,7 +18,7 @@ use std::thread::{self, JoinHandle};
 
 use mixey_core::FRAME_CHANNELS;
 use mixey_host::{
-    AudioHost, CableKind, DeviceInfo, Direction, HostError, RenderCallback, Stream, rtrb,
+    AudioApp, AudioHost, CableKind, DeviceInfo, Direction, HostError, RenderCallback, Stream, rtrb,
 };
 use wasapi::{DeviceEnumerator, SampleType, StreamMode, WaveFormat};
 
@@ -112,6 +114,16 @@ impl AudioHost for WasapiHost {
         WasapiStream::spawn("mixey-render", move |stop, ready| {
             render_loop(&id, sample_rate, &mut source, stop, ready)
         })
+    }
+
+    fn apps(&self) -> Result<Vec<AudioApp>, HostError> {
+        init_com();
+        apps::audio_apps()
+    }
+
+    fn route_app(&self, app_id: &str, device_id: Option<&str>) -> Result<(), HostError> {
+        init_com();
+        apps::route_app(app_id, device_id)
     }
 }
 

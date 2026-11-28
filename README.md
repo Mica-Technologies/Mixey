@@ -61,7 +61,8 @@ Mixey aims to give you the same everyday tools:
 | Presets | Save and share per-channel settings as small TOML files | Done |
 | Several devices at once | Every channel from its own device, every mix to its own device, clocks kept in sync | Done (`mixey run`) |
 | Loopback inputs | Any playback device (such as a cable's input side) can feed a channel | Done; awaiting a live signal check with a cable |
-| Streamer mode | A separate mix for your stream, independent of what you hear | Works in session files; no UI yet |
+| Per-app routing | Send Discord to Chat or a game to Game from inside Mixey (Windows) | Done (app and CLI) |
+| Streamer mode | A separate mix for your stream, independent of what you hear | Done (Personal/Stream switch in the app) |
 | Desktop app | Mixer window: channel strips, meters, mix slider, voice picker, EQ editor, mic gate/compressor, device setup; remembers everything; keeps running in the tray | Done (no installer yet) |
 | Voice changer | Deeper or higher voice that still sounds human, chipmunk, monster, robot, radio, echo; switch live | Done (command line) |
 | Better noise suppression | DeepFilterNet, for keyboard clicks and voices in the background | Planned |
@@ -124,6 +125,8 @@ noise gate and compressor. Everything you change (levels, mutes, balance, voice,
 compressor) applies immediately and is saved with your session; preset files are never
 modified. **Save preset** stores the effects on every channel as a preset of your own, which then
 appears in the Devices dialog.
+
+**Apps** lists the apps that are playing sound and lets you send each one to a channel (for example Discord to Chat). Windows remembers the choice for that app, exactly as if you had set its output in the volume mixer. An app can only go to a channel that listens to a playback device, such as a virtual cable's Input side.
 
 **Settings** can start Mixey when you sign in (it opens quietly in the tray) and start your last
 setup automatically when Mixey opens. Only one Mixey runs at a time: opening it again shows the
@@ -266,6 +269,12 @@ Routes one device through one Mixey channel to one playback device: a one-channe
 | `--volume <0.0-4.0>` | Channel volume; 1.0 is unchanged, 4.0 is +12 dB. |
 | `--muted` | Start with the output muted (the meter still shows the input). |
 | `--seconds <n>` | Stop after *n* seconds instead of waiting for Ctrl+C. |
+
+### `mixey apps` and `mixey route-app`
+
+`mixey apps` lists the apps playing sound and the device each is pinned to. `mixey route-app
+discord --to "CABLE-A Input"` sends an app to a playback device; `--to default` puts it back.
+Windows only; it uses the same mechanism as the volume mixer's per-app output setting.
 
 ### `mixey check <file>`
 
@@ -431,8 +440,7 @@ clang`, plus the desktop app's WebKitGTK packages (see the CI workflow).
 
 1. **Effects and presets:** done (EQ, gate, compressor, limiter, presets, AutoEQ import).
 2. **Everyday Windows use:** done: several channels and outputs at once, loopback inputs,
-   clock-drift correction, session files, live commands. Next: per-app routing from Mixey
-   itself, lower latency.
+   clock-drift correction, session files, live commands, per-app routing. Next: lower latency.
 3. **Desktop app:** done (Tauri, Material design: strips, meters, mix slider, voice picker, EQ
    editor, gate and compressor, device setup, tray, everything remembered, your own presets, start at
    sign-in, Windows installer). Next: signed installers and automatic updates.

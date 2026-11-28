@@ -466,6 +466,81 @@ fn set_compressor(
     })
 }
 
+/// An app that plays audio, and the Mixey channel it is routed to (if any).
+#[derive(Serialize)]
+struct AppRoute {
+    id: String,
+    name: String,
+    /// The channel whose playback device the app is pinned to.
+    channel: Option<String>,
+    /// Pinned to some device that is not a Mixey channel.
+    elsewhere: bool,
+}
+
+/// Apps playing audio, matched against the running session's channels.
+#[tauri::command(async)]
+fn apps(state: State<'_, AppState>) -> CommandResult<Vec<AppRoute>> {
+    let host = platform_host()?;
+    let apps = host.apps().map_err(text)?;
+    let inputs = {
+        let slot = state.session.lock().map_err(text)?;
+        slot.as_ref()
+            .map(|s| s.summary().inputs.clone())
+            .unwrap_or_default()
+    };
+    Ok(apps
+        .into_iter()
+        .map(|app| {
+            let channel = app.device_id.as_ref().and_then(|dev| {
+                inputs
+                    .iter()
+                    .find(|i| i.loopback && &i.device_id == dev)
+                    .map(|i| i.channel.clone())
+            });
+            AppRoute {
+                elsewhere: app.device_id.is_some() && channel.is_none(),
+                id: app.id,
+                name: app.name,
+                channel,
+            }
+        })
+        .collect())
+}
+
+/// Sends an app to a channel (to the playback device that feeds it), or back to the system
+/// default with `None`. Windows remembers the choice for that app.
+#[tauri::command(async)]
+fn route_app(
+    state: State<'_, AppState>,
+    app_id: String,
+    channel: Option<String>,
+) -> CommandResult<()> {
+    let device_id = match &channel {
+        None => None,
+        Some(name) => {
+            let slot = state.session.lock().map_err(text)?;
+            let session = slot.as_ref().ok_or("start Mixey before routing apps")?;
+            let input = session
+                .summary()
+                .inputs
+                .iter()
+                .find(|i| &i.channel == name)
+                .ok_or_else(|| format!("the {name} channel has no input"))?;
+            if !input.loopback {
+                return Err(format!(
+                    "the {name} channel listens to a recording device ({}); apps can only be sent to a \
+                     channel that listens to a playback device, such as a virtual cable's Input side",
+                    input.device
+                ));
+            }
+            Some(input.device_id.clone())
+        }
+    };
+    platform_host()?
+        .route_app(&app_id, device_id.as_deref())
+        .map_err(text)
+}
+
 /// A file name for a preset: lowercase letters, digits and dashes.
 fn preset_file_name(name: &str) -> String {
     let mut slug = String::new();
@@ -752,6 +827,8 @@ fn main() {
             get_settings,
             set_settings,
             take_startup_error,
+            apps,
+            route_app,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Mixey");
