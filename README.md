@@ -69,7 +69,7 @@ Mixey aims to give you the same everyday tools:
 | Voice changer | Deeper or higher voice that still sounds human, chipmunk, monster, robot, radio, echo; switch live | Done (command line) |
 | Stronger noise suppression | DeepFilterNet3, for hiss, keyboard clicks and voices in the background; strength adjustable | Done |
 | Linux (PipeWire) | Mixey's own virtual devices with no driver needed | Built; awaiting testing on a real desktop |
-| Headphone surround | Virtual 7.1 for headphones, on Game, Chat, Media or Aux | Done on Windows; Linux places stereo only |
+| Headphone surround | Virtual 7.1 for headphones, on Game, Chat, Media or Aux | Done on Windows; written for Linux, untested |
 | Mixey's own Windows driver | Named "Mixey" devices without a third-party cable | Planned (separate track) |
 
 ## How it works
@@ -364,7 +364,9 @@ measured data, adds no delay, and costs about 1.3% of one core for full 7.1. Lev
 normalised for the layout, so switching it on or off keeps the loudness about the same. A
 parametric head is a compromise: front/back placement is weaker than with measured responses,
 which may come later as an option. On Linux, Mixey
-currently takes stereo from PipeWire, so surround places two front speakers there.
+asks PipeWire for the device's own layout when the channel's device is a sink whose
+`audio.position` lists more than two channels (pick it by name, not `default`); Mixey's own
+virtual sinks stay stereo. The Linux path is written but not yet tested on a real desktop.
 
 In a session file:
 
@@ -508,7 +510,7 @@ clang`, plus the desktop app's WebKitGTK packages (see the CI workflow).
    desktop.
 8. **Mixey's own Windows driver** (separate track).
 9. **Headphone surround:** done on Windows (7.1, 5.1 or stereo sources, parametric head model,
-   room). Next: 7.1 input on Linux, and measured head responses as an option.
+   room); Linux 7.1 input written, untested. Next: measured head responses as an option.
 ## FAQ
 
 **Do I need SteelSeries hardware or software?** No. Mixey works with any audio device and does

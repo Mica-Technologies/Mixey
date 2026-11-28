@@ -17,11 +17,30 @@ use spa::pod::Pod;
 
 use crate::naming::{
     VIRTUAL_DEVICES, bytes_to_samples, default_devices, devices_from_node, group_streams,
-    is_loopback, samples_to_bytes, stream_ids, target_for,
+    is_loopback, position_from_spa, samples_to_bytes, stream_ids, surround_layout, target_for,
 };
 
 /// Samples a stream can move per callback (a generous PipeWire quantum, stereo).
 const SCRATCH_SAMPLES: usize = 16_384 * FRAME_CHANNELS;
+/// Most channels a surround capture is opened with.
+const MAX_CAPTURE_CHANNELS: usize = 16;
+
+// The SPA channel ids in `naming::spa_channel` are plain numbers so they can be unit-tested on
+// any platform; make sure they match libspa.
+const _: () = {
+    use crate::naming::spa_channel as ch;
+    assert!(spa::sys::SPA_AUDIO_CHANNEL_MONO == ch::MONO);
+    assert!(spa::sys::SPA_AUDIO_CHANNEL_FL == ch::FL);
+    assert!(spa::sys::SPA_AUDIO_CHANNEL_FR == ch::FR);
+    assert!(spa::sys::SPA_AUDIO_CHANNEL_FC == ch::FC);
+    assert!(spa::sys::SPA_AUDIO_CHANNEL_LFE == ch::LFE);
+    assert!(spa::sys::SPA_AUDIO_CHANNEL_SL == ch::SL);
+    assert!(spa::sys::SPA_AUDIO_CHANNEL_SR == ch::SR);
+    assert!(spa::sys::SPA_AUDIO_CHANNEL_RC == ch::RC);
+    assert!(spa::sys::SPA_AUDIO_CHANNEL_RL == ch::RL);
+    assert!(spa::sys::SPA_AUDIO_CHANNEL_RR == ch::RR);
+    assert!(MAX_CAPTURE_CHANNELS <= spa::sys::SPA_AUDIO_MAX_CHANNELS as usize);
+};
 
 fn err(context: &str, e: impl std::fmt::Display) -> HostError {
     HostError::new(format!("{context}: {e}"))
@@ -105,6 +124,35 @@ fn list_devices() -> Result<Vec<DeviceInfo>, HostError> {
     let mut devices = default_devices().to_vec();
     devices.extend(found.borrow().iter().cloned());
     Ok(devices)
+}
+
+/// A node's own channel layout (SPA ids) from its `audio.position`, if it has more than two
+/// channels.
+fn node_layout(node_name: &str) -> Result<Option<Vec<u32>>, HostError> {
+    let c = connect()?;
+    let registry = c
+        .core
+        .get_registry_rc()
+        .map_err(|e| err("PipeWire registry", e))?;
+    let found: Rc<RefCell<Option<Vec<u32>>>> = Rc::new(RefCell::new(None));
+    let (found_clone, wanted) = (Rc::clone(&found), node_name.to_owned());
+    let _listener = registry
+        .add_listener_local()
+        .global(move |global| {
+            if global.type_ != pw::types::ObjectType::Node {
+                return;
+            }
+            let Some(props) = global.props else {
+                return;
+            };
+            if props.get("node.name") == Some(wanted.as_str()) {
+                *found_clone.borrow_mut() = surround_layout(props.get("audio.position"));
+            }
+        })
+        .register();
+    roundtrip(&c)?;
+    let layout = found.borrow().clone();
+    Ok(layout)
 }
 
 /// Application output streams, grouped by app name (ids joined with commas).
@@ -353,11 +401,20 @@ fn node_latency(config: StreamConfig) -> String {
 }
 
 /// The format we ask PipeWire for: interleaved stereo f32 at the engine's rate.
-fn format_params(sample_rate: u32) -> Result<Vec<u8>, HostError> {
+/// `layout`: SPA channel ids for a surround capture in the device's own layout; stereo otherwise.
+fn format_params(sample_rate: u32, layout: Option<&[u32]>) -> Result<Vec<u8>, HostError> {
     let mut info = spa::param::audio::AudioInfoRaw::new();
     info.set_format(spa::param::audio::AudioFormat::F32LE);
     info.set_rate(sample_rate);
-    info.set_channels(FRAME_CHANNELS as u32);
+    match layout {
+        Some(ids) if ids.len() <= MAX_CAPTURE_CHANNELS => {
+            info.set_channels(ids.len() as u32);
+            let mut position = [0u32; spa::sys::SPA_AUDIO_MAX_CHANNELS as usize];
+            position[..ids.len()].copy_from_slice(ids);
+            info.set_position(position);
+        }
+        _ => info.set_channels(FRAME_CHANNELS as u32),
+    }
     let object = spa::pod::Object {
         type_: spa::utils::SpaTypes::ObjectParamFormat.as_raw(),
         id: spa::param::ParamType::EnumFormat.as_raw(),
@@ -372,9 +429,9 @@ fn format_params(sample_rate: u32) -> Result<Vec<u8>, HostError> {
     .into_inner())
 }
 
-fn record_failures(
+fn record_failures<D>(
     error: Arc<Mutex<Option<HostError>>>,
-) -> impl FnMut(&pw::stream::Stream, &mut (), pw::stream::StreamState, pw::stream::StreamState) {
+) -> impl FnMut(&pw::stream::Stream, &mut D, pw::stream::StreamState, pw::stream::StreamState) {
     move |_, _, _, new| {
         if let pw::stream::StreamState::Error(message) = new {
             *error.lock().unwrap_or_else(|p| p.into_inner()) =
@@ -383,11 +440,86 @@ fn record_failures(
     }
 }
 
+/// What the capture callbacks share: PipeWire calls them one at a time with this data.
+struct CaptureData {
+    sink: CaptureSink,
+    /// Channels per frame as negotiated (2 unless a surround layout was asked for and granted).
+    channels: usize,
+    scratch: Vec<f32>,
+    folded: Vec<f32>,
+}
+
+impl CaptureData {
+    /// The negotiated format arrived: tell the downmix where each channel sits.
+    fn format_changed(&mut self, param: &Pod) {
+        let mut info = spa::param::audio::AudioInfoRaw::new();
+        if info.parse(param).is_err() {
+            return;
+        }
+        let channels = (info.channels() as usize).clamp(1, MAX_CAPTURE_CHANNELS);
+        let raw = info.position();
+        let mut positions = [ChannelPosition::Other; MAX_CAPTURE_CHANNELS];
+        for (slot, &id) in positions.iter_mut().zip(raw.iter()).take(channels) {
+            *slot = position_from_spa(id);
+        }
+        if channels == 2 && raw[0] == 0 {
+            // Unpositioned stereo.
+            positions[0] = ChannelPosition::FrontLeft;
+            positions[1] = ChannelPosition::FrontRight;
+        }
+        self.channels = channels;
+        if let Some(downmix) = self.sink.downmix.as_mut() {
+            downmix.configure(&positions[..channels]);
+        }
+    }
+
+    fn process(&mut self, stream: &pw::stream::Stream) {
+        let Some(mut buffer) = stream.dequeue_buffer() else {
+            return;
+        };
+        let datas = buffer.datas_mut();
+        let Some(data) = datas.first_mut() else {
+            return;
+        };
+        let size = data.chunk().size() as usize;
+        let Some(bytes) = data.data() else {
+            return;
+        };
+        let channels = self.channels.max(1);
+        let n = bytes_to_samples(&bytes[..size.min(bytes.len())], &mut self.scratch);
+        let frames = (n / channels).min(self.folded.len() / FRAME_CHANNELS);
+        let stereo = frames * FRAME_CHANNELS;
+        let samples: &[f32] = match self.sink.downmix.as_mut() {
+            Some(downmix) => {
+                downmix.process(
+                    &self.scratch[..frames * channels],
+                    &mut self.folded[..stereo],
+                );
+                &self.folded[..stereo]
+            }
+            // Without a downmix the stream is always stereo.
+            None => &self.scratch[..stereo],
+        };
+        let fit = stereo.min(self.sink.producer.slots());
+        let fit = fit - fit % FRAME_CHANNELS;
+        if let Ok(mut chunk) = self.sink.producer.write_chunk(fit) {
+            let (a, b) = chunk.as_mut_slices();
+            let split = a.len();
+            a.copy_from_slice(&samples[..split]);
+            b.copy_from_slice(&samples[split..fit]);
+            chunk.commit_all();
+        }
+    }
+}
+
+/// `layout`: SPA channel ids to ask for (the device's own surround layout), or `None` for stereo.
+#[allow(clippy::too_many_arguments)]
 fn run_capture(
     target: Option<String>,
     loopback: bool,
     config: StreamConfig,
-    mut sink: CaptureSink,
+    layout: Option<Vec<u32>>,
+    sink: CaptureSink,
     ready: &Ready,
     stop: pw::channel::Receiver<()>,
     error: Arc<Mutex<Option<HostError>>>,
@@ -409,51 +541,31 @@ fn run_capture(
     }
     let stream = pw::stream::StreamBox::new(&c.core, "mixey-input", props)
         .map_err(|e| err("creating the input stream", e))?;
-    let mut scratch = vec![0.0f32; SCRATCH_SAMPLES];
-    // PipeWire is asked for stereo, so a downmix sees two front channels (surround sources are
-    // folded by PipeWire's channel mixer for now).
-    let mut folded = vec![0.0f32; SCRATCH_SAMPLES];
-    if let Some(downmix) = sink.downmix.as_mut() {
+    let mut data = CaptureData {
+        sink,
+        channels: FRAME_CHANNELS,
+        scratch: vec![0.0f32; SCRATCH_SAMPLES * MAX_CAPTURE_CHANNELS / FRAME_CHANNELS],
+        folded: vec![0.0f32; SCRATCH_SAMPLES],
+    };
+    // Until PipeWire reports the format, assume plain stereo.
+    if let Some(downmix) = data.sink.downmix.as_mut() {
         downmix.configure(&[ChannelPosition::FrontLeft, ChannelPosition::FrontRight]);
     }
     let _listener = stream
-        .add_local_listener_with_user_data(())
+        .add_local_listener_with_user_data(data)
         .state_changed(record_failures(Arc::clone(&error)))
-        .process(move |stream, _| {
-            let Some(mut buffer) = stream.dequeue_buffer() else {
-                return;
-            };
-            let datas = buffer.datas_mut();
-            let Some(data) = datas.first_mut() else {
-                return;
-            };
-            let size = data.chunk().size() as usize;
-            let Some(bytes) = data.data() else {
-                return;
-            };
-            let n = bytes_to_samples(&bytes[..size.min(bytes.len())], &mut scratch);
-            let n = n - n % FRAME_CHANNELS;
-            let samples: &[f32] = match sink.downmix.as_mut() {
-                Some(downmix) => {
-                    downmix.process(&scratch[..n], &mut folded[..n]);
-                    &folded[..n]
-                }
-                None => &scratch[..n],
-            };
-            let fit = n.min(sink.producer.slots());
-            let fit = fit - fit % FRAME_CHANNELS;
-            if let Ok(mut chunk) = sink.producer.write_chunk(fit) {
-                let (a, b) = chunk.as_mut_slices();
-                let split = a.len();
-                a.copy_from_slice(&samples[..split]);
-                b.copy_from_slice(&samples[split..fit]);
-                chunk.commit_all();
+        .param_changed(|_, data, id, param| {
+            if id == spa::param::ParamType::Format.as_raw()
+                && let Some(param) = param
+            {
+                data.format_changed(param);
             }
         })
+        .process(|stream, data| data.process(stream))
         .register()
         .map_err(|e| err("input stream listener", e))?;
 
-    let format = format_params(config.sample_rate)?;
+    let format = format_params(config.sample_rate, layout.as_deref())?;
     let mut params = [Pod::from_bytes(&format).ok_or_else(|| HostError::new("bad audio format"))?];
     stream
         .connect(
@@ -471,7 +583,6 @@ fn run_capture(
     c.mainloop.run();
     Ok(())
 }
-
 fn run_render(
     target: Option<String>,
     config: StreamConfig,
@@ -530,7 +641,7 @@ fn run_render(
         .register()
         .map_err(|e| err("output stream listener", e))?;
 
-    let format = format_params(config.sample_rate)?;
+    let format = format_params(config.sample_rate, None)?;
     let mut params = [Pod::from_bytes(&format).ok_or_else(|| HostError::new("bad audio format"))?];
     stream
         .connect(
@@ -571,8 +682,13 @@ impl AudioHost for PipeWireHost {
         // A playback device (sink) is recorded through its monitor.
         let loopback = is_loopback(&list_devices()?, device_id);
         let target = target_for(device_id).map(str::to_owned);
+        // Surround: ask for the device's own layout (7.1) instead of stereo, when it has one.
+        let layout = match (&target, sink.native_layout && sink.downmix.is_some()) {
+            (Some(node), true) => node_layout(node)?,
+            _ => None,
+        };
         PwStream::spawn("mixey-capture", move |ready, stop, error| {
-            run_capture(target, loopback, config, sink, ready, stop, error)
+            run_capture(target, loopback, config, layout, sink, ready, stop, error)
         })
     }
 

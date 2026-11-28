@@ -60,7 +60,8 @@ cargo run --release -p mixey-daemon -- run --config sessions/my-session.toml --m
   shadow, pinna echoes) per virtual speaker + early reflections. It is a `mixey_host::Downmix`,
   run on the *capture thread* (via `CaptureSink`), so the engine, `DriftReader` and `Pump`
   stay stereo. Off = exact stereo passthrough / ITU fold. With `native_layout` the WASAPI host
-  opens the device's own layout (7.1); otherwise Windows folds it. PipeWire is stereo only for now.
+  opens the device's own layout (7.1); otherwise Windows folds it. PipeWire asks for the node's
+  `audio.position` layout and configures the downmix in `param_changed` (untested live).
 - `mixey-host`: `AudioHost`/`Stream` traits, `CableKind::detect`, `DriftReader` and `Pump`.
   - `DriftReader` reads a ring buffer through a 64-tap Kaiser-windowed sinc (1024 phases) at a
     ratio steered by a slow PI loop on the mean buffer fill; it primes before playing and trims

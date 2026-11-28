@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use mixey_host::{AudioApp, CableKind, DeviceInfo, Direction, HostError};
+use mixey_host::{AudioApp, CableKind, ChannelPosition, DeviceInfo, Direction, HostError};
 
 /// Device id meaning "whatever PipeWire's default input is" (no target set on the stream).
 pub const DEFAULT_SOURCE_ID: &str = "default-source";
@@ -107,6 +107,63 @@ pub fn target_for(device_id: &str) -> Option<&str> {
         DEFAULT_SOURCE_ID | DEFAULT_SINK_ID | "" => None,
         id => Some(id),
     }
+}
+
+/// SPA channel ids (`enum spa_audio_channel` in spa/param/audio/raw.h). `linux.rs` checks them
+/// against libspa at compile time.
+pub mod spa_channel {
+    pub const MONO: u32 = 2;
+    pub const FL: u32 = 3;
+    pub const FR: u32 = 4;
+    pub const FC: u32 = 5;
+    pub const LFE: u32 = 6;
+    pub const SL: u32 = 7;
+    pub const SR: u32 = 8;
+    pub const RC: u32 = 11;
+    pub const RL: u32 = 12;
+    pub const RR: u32 = 13;
+}
+
+/// Where an SPA channel id sits, for the surround downmix.
+pub fn position_from_spa(id: u32) -> ChannelPosition {
+    use spa_channel::*;
+    match id {
+        FL => ChannelPosition::FrontLeft,
+        FR => ChannelPosition::FrontRight,
+        FC | MONO => ChannelPosition::FrontCenter,
+        LFE => ChannelPosition::Lfe,
+        SL => ChannelPosition::SideLeft,
+        SR => ChannelPosition::SideRight,
+        RL => ChannelPosition::BackLeft,
+        RR => ChannelPosition::BackRight,
+        RC => ChannelPosition::BackCenter,
+        _ => ChannelPosition::Other,
+    }
+}
+
+/// A node's own channel layout as SPA ids, from its `audio.position` property ("FL,FR,FC,LFE,
+/// RL,RR,SL,SR"), when it has more than two channels. Unknown names keep their slot as 0.
+pub fn surround_layout(position: Option<&str>) -> Option<Vec<u32>> {
+    use spa_channel::*;
+    let ids: Vec<u32> = position?
+        .trim_matches(|c| c == '[' || c == ']')
+        .split([',', ' '])
+        .filter(|s| !s.is_empty())
+        .map(|name| match name.trim().to_ascii_uppercase().as_str() {
+            "MONO" => MONO,
+            "FL" => FL,
+            "FR" => FR,
+            "FC" => FC,
+            "LFE" => LFE,
+            "SL" => SL,
+            "SR" => SR,
+            "RC" => RC,
+            "RL" => RL,
+            "RR" => RR,
+            _ => 0,
+        })
+        .collect();
+    (ids.len() > 2 && ids.len() <= 64).then_some(ids)
 }
 
 /// PipeWire's `node.latency` value (`frames/rate`) for a buffer of `buffer_ms`.
@@ -247,6 +304,21 @@ mod tests {
         assert_eq!(apps[1].id, "41,57");
         assert_eq!(stream_ids("41,57").unwrap(), vec![41, 57]);
         assert!(stream_ids("firefox").is_err());
+    }
+
+    #[test]
+    fn surround_layouts_come_from_audio_position() {
+        use spa_channel::*;
+        assert_eq!(
+            surround_layout(Some("FL,FR,FC,LFE,RL,RR,SL,SR")),
+            Some(vec![FL, FR, FC, LFE, RL, RR, SL, SR])
+        );
+        assert_eq!(surround_layout(Some("[ FL FR ]")), None);
+        assert_eq!(surround_layout(None), None);
+        assert_eq!(surround_layout(Some("FL,FR,AUX0")), Some(vec![FL, FR, 0]));
+        assert_eq!(position_from_spa(RL), ChannelPosition::BackLeft);
+        assert_eq!(position_from_spa(SL), ChannelPosition::SideLeft);
+        assert_eq!(position_from_spa(99), ChannelPosition::Other);
     }
 
     #[test]

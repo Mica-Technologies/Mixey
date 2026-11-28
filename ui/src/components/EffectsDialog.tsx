@@ -552,7 +552,7 @@ function SurroundCard({
               This source is stereo, so you hear its left and right as two speakers in front of you.
               {navigator.userAgent.includes("Windows")
                 ? " For real 7.1, set the cable to 7.1 in Windows (Sound settings, More sound settings, Playback, the cable, Configure, 7.1 Surround), and pick 7.1 in the game."
-                : " On Linux, Mixey takes stereo from PipeWire for now."}
+                : " For real 7.1 on Linux, pick a 7.1 sink by name for this channel (not the default device): Mixey records it in its own layout."}
             </Alert>
           ) : null}
           <Box sx={{ mt: 1, maxWidth: 360 }}>
