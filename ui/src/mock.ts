@@ -62,6 +62,7 @@ const state = {
   volume: [1, 1, 1, 1, 1],
   muted: [false, false, false, false, false],
   mixMuted: [false, false, false],
+  mixVolume: [1, 1, 1],
   sends: [
     [1, 1, 1, 1, 0],
     [1, 1, 1, 1, 1],
@@ -148,8 +149,8 @@ function status(): Status {
     })),
     mixes: (["personal", "stream", "mic"] as const).map((n, m) => ({
       name: n,
-      device: null,
-      volume: 1,
+      device: summary?.outputs.find((o) => o.mix === n)?.device ?? null,
+      volume: state.mixVolume[m],
       muted: state.mixMuted[m],
       sends: state.sends[m],
       peak: 0.4,
@@ -206,6 +207,9 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
         return null;
       case "set_mix_mute":
         state.mixMuted[mix(args.mix)] = args.muted as boolean;
+        return null;
+      case "set_mix_volume":
+        state.mixVolume[mix(args.mix)] = args.volume as number;
         return null;
       case "set_send":
         state.sends[mix(args.mix)][ch(args.channel)] = args.level as number;

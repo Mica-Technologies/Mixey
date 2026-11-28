@@ -60,6 +60,12 @@ pub struct SessionConfig {
     /// Channels that start muted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mute: Vec<String>,
+    /// Mix name -> master volume of that output (1.0 = unchanged).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mix_volume: BTreeMap<String, f32>,
+    /// Mixes that start muted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mute_mixes: Vec<String>,
     /// Channel name -> effect sections that replace the preset's (the app saves edits here, so
     /// preset files are never changed). Same format as a preset's `[channels.<name>]`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -204,7 +210,12 @@ pub fn plan(config: &SessionConfig, devices: &[DeviceInfo]) -> Result<SessionPla
     {
         channel_index(name)?;
     }
-    for mix in config.sends.keys() {
+    for mix in config
+        .sends
+        .keys()
+        .chain(config.mix_volume.keys())
+        .chain(config.mute_mixes.iter())
+    {
         mix_index(mix)?;
     }
 
@@ -448,6 +459,8 @@ mod tests {
             .or_default()
             .insert("game".into(), 0.5);
         c.mute.push("chat".into());
+        c.mix_volume.insert("stream".into(), 0.7);
+        c.mute_mixes.push("mic".into());
 
         let effects = c.channel_effects(Some(&preset), "mic");
         assert_eq!(effects.gate, Some(edited_gate), "the edit wins");

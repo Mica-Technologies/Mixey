@@ -32,6 +32,7 @@ import EffectsDialog from "./components/EffectsDialog";
 import SavePresetDialog from "./components/SavePresetDialog";
 import SettingsDialog from "./components/SettingsDialog";
 import AppsDialog from "./components/AppsDialog";
+import OutputsCard from "./components/OutputsCard";
 import AppsRounded from "@mui/icons-material/AppsRounded";
 import SettingsRounded from "@mui/icons-material/SettingsRounded";
 import BookmarkAddRounded from "@mui/icons-material/BookmarkAddRounded";
@@ -373,6 +374,8 @@ export default function App() {
                   );
                 })}
               </Stack>
+
+              <OutputsCard status={status} report={report} />
 
               {summary.warnings.length > 0 && (
                 <Alert severity="warning">{summary.warnings.join(" · ")}</Alert>

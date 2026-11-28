@@ -196,6 +196,16 @@ impl RunningSession {
                     .map_err(|_| anyhow!("bad send"))?;
             }
         }
+        for (mix, volume) in &config.mix_volume {
+            control
+                .set_mix_gain(mix_index(mix)?, *volume)
+                .map_err(|_| anyhow!("bad mix"))?;
+        }
+        for mix in &config.mute_mixes {
+            control
+                .set_mix_mute(mix_index(mix)?, true)
+                .map_err(|_| anyhow!("bad mix"))?;
+        }
         for channel in &config.mute {
             control
                 .set_channel_mute(channel_index(channel)?, true)

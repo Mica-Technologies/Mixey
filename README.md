@@ -113,7 +113,8 @@ On Linux none of this is needed: PipeWire lets a normal program create virtual d
 ![The Mixey mixer window](docs/images/mixer.png)
 
 The app shows one strip per channel (fader, level meter, mute, active effects), the game/chat
-mix slider, and the voice changer. **Devices** picks which device feeds each channel, where each
+mix slider, the voice changer, and an **Outputs** panel with each output's master level, meter and
+mute, plus **Hear myself** to put your own mic in your headset. **Devices** picks which device feeds each channel, where each
 mix plays, and a preset; Mixey remembers the setup for next time. With a stream output set up,
 **Personal mix / Stream mix** switches which mix the faders edit, so your stream can hear a
 different balance than you do. Closing the window keeps Mixey running in the system tray;
