@@ -6,15 +6,15 @@ use std::sync::{Arc, Mutex, Once, OnceLock, mpsc};
 use std::thread::{self, JoinHandle};
 
 use mixey_core::FRAME_CHANNELS;
-use mixey_host::{AudioHost, DeviceInfo, HostError, RenderCallback, Stream, rtrb};
+use mixey_host::{AudioApp, AudioHost, DeviceInfo, HostError, RenderCallback, Stream, rtrb};
 use pipewire as pw;
 use pw::properties::properties;
 use pw::spa;
 use spa::pod::Pod;
 
 use crate::naming::{
-    VIRTUAL_DEVICES, bytes_to_samples, default_devices, devices_from_node, is_loopback,
-    samples_to_bytes, target_for,
+    VIRTUAL_DEVICES, bytes_to_samples, default_devices, devices_from_node, group_streams,
+    is_loopback, samples_to_bytes, stream_ids, target_for,
 };
 
 /// Samples a stream can move per callback (a generous PipeWire quantum, stereo).
@@ -102,6 +102,102 @@ fn list_devices() -> Result<Vec<DeviceInfo>, HostError> {
     let mut devices = default_devices().to_vec();
     devices.extend(found.borrow().iter().cloned());
     Ok(devices)
+}
+
+/// Application output streams, grouped by app name (ids joined with commas).
+fn list_app_streams() -> Result<Vec<AudioApp>, HostError> {
+    let c = connect()?;
+    let registry = c
+        .core
+        .get_registry_rc()
+        .map_err(|e| err("PipeWire registry", e))?;
+    let found: Rc<RefCell<Vec<(u32, String)>>> = Rc::new(RefCell::new(Vec::new()));
+    let found_clone = Rc::clone(&found);
+    let _listener = registry
+        .add_listener_local()
+        .global(move |global| {
+            if global.type_ != pw::types::ObjectType::Node {
+                return;
+            }
+            let Some(props) = global.props else {
+                return;
+            };
+            if props.get("media.class") != Some("Stream/Output/Audio") {
+                return;
+            }
+            let name = props
+                .get("application.name")
+                .or_else(|| props.get("application.process.binary"))
+                .or_else(|| props.get("node.name"))
+                .unwrap_or("Unknown app");
+            found_clone.borrow_mut().push((global.id, name.to_owned()));
+        })
+        .register();
+    roundtrip(&c)?;
+    let streams = found.borrow().clone();
+    Ok(group_streams(streams))
+}
+
+/// Moves app streams (ids from `list_app_streams`) to a sink, or back to the default with
+/// `None`, through the session manager's `default` metadata: the same thing pavucontrol does.
+/// WirePlumber remembers the choice for the app.
+fn route_streams(app_id: &str, sink_name: Option<&str>) -> Result<(), HostError> {
+    let ids = stream_ids(app_id)?;
+    let c = connect()?;
+    let registry = c
+        .core
+        .get_registry_rc()
+        .map_err(|e| err("PipeWire registry", e))?;
+    let metadata: Rc<RefCell<Option<pw::metadata::Metadata>>> = Rc::new(RefCell::new(None));
+    let serial: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let wanted = sink_name.map(str::to_owned);
+    let (metadata_clone, serial_clone, registry_clone) =
+        (Rc::clone(&metadata), Rc::clone(&serial), registry.clone());
+    let _listener = registry
+        .add_listener_local()
+        .global(move |global| {
+            let Some(props) = global.props else {
+                return;
+            };
+            match global.type_ {
+                pw::types::ObjectType::Metadata
+                    if props.get("metadata.name") == Some("default") =>
+                {
+                    if let Ok(m) = registry_clone.bind::<pw::metadata::Metadata, _>(global) {
+                        *metadata_clone.borrow_mut() = Some(m);
+                    }
+                }
+                pw::types::ObjectType::Node
+                    if wanted.is_some() && props.get("node.name") == wanted.as_deref() =>
+                {
+                    *serial_clone.borrow_mut() = props.get("object.serial").map(str::to_owned);
+                }
+                _ => {}
+            }
+        })
+        .register();
+    roundtrip(&c)?;
+    let metadata = metadata.borrow();
+    let metadata = metadata.as_ref().ok_or_else(|| {
+        HostError::new("PipeWire has no 'default' metadata (is WirePlumber running?)")
+    })?;
+    let serial = serial.borrow().clone();
+    if sink_name.is_some() && serial.is_none() {
+        return Err(HostError::new(format!(
+            "no playback device named {:?}",
+            sink_name.unwrap_or_default()
+        )));
+    }
+    for id in ids {
+        match &serial {
+            Some(serial) => {
+                metadata.set_property(id, "target.object", Some("Spa:Id"), Some(serial))
+            }
+            None => metadata.set_property(id, "target.object", None, None),
+        }
+    }
+    // Make sure the server has applied the changes before the connection closes.
+    roundtrip(&c)
 }
 
 /// Keeps Mixey's virtual devices alive for the rest of the process.
@@ -432,6 +528,14 @@ fn run_render(
 impl AudioHost for PipeWireHost {
     fn devices(&self) -> Result<Vec<DeviceInfo>, HostError> {
         list_devices()
+    }
+
+    fn apps(&self) -> Result<Vec<AudioApp>, HostError> {
+        list_app_streams()
+    }
+
+    fn route_app(&self, app_id: &str, device_id: Option<&str>) -> Result<(), HostError> {
+        route_streams(app_id, device_id.and_then(target_for))
     }
 
     fn start_capture(

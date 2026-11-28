@@ -62,7 +62,7 @@ Mixey aims to give you the same everyday tools:
 | Presets | Save and share per-channel settings as small TOML files | Done |
 | Several devices at once | Every channel from its own device, every mix to its own device, clocks kept in sync | Done (`mixey run`) |
 | Loopback inputs | Any playback device (such as a cable's input side) can feed a channel | Done; awaiting a live signal check with a cable |
-| Per-app routing | Send Discord to Chat or a game to Game from inside Mixey (Windows) | Done (app and CLI) |
+| Per-app routing | Send Discord to Chat or a game to Game from inside Mixey | Done on Windows (app and CLI); written for Linux, untested |
 | Streamer mode | A separate mix for your stream, independent of what you hear | Done (Personal/Stream switch in the app) |
 | Desktop app | Mixer window: channel strips, meters, mix slider, voice picker, EQ editor, mic gate/compressor, device setup; remembers everything; keeps running in the tray | Done (no installer yet) |
 | Voice changer | Deeper or higher voice that still sounds human, chipmunk, monster, robot, radio, echo; switch live | Done (command line) |

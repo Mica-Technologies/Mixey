@@ -1,6 +1,8 @@
 //! Platform-independent pieces of the PipeWire host, so they are tested everywhere.
 
-use mixey_host::{CableKind, DeviceInfo, Direction};
+use std::collections::BTreeMap;
+
+use mixey_host::{AudioApp, CableKind, DeviceInfo, Direction, HostError};
 
 /// Device id meaning "whatever PipeWire's default input is" (no target set on the stream).
 pub const DEFAULT_SOURCE_ID: &str = "default-source";
@@ -107,6 +109,31 @@ pub fn target_for(device_id: &str) -> Option<&str> {
     }
 }
 
+/// Groups `(stream node id, app name)` pairs into one app per name, ids joined with commas.
+pub fn group_streams(streams: impl IntoIterator<Item = (u32, String)>) -> Vec<AudioApp> {
+    let mut by_name: BTreeMap<String, AudioApp> = BTreeMap::new();
+    for (id, name) in streams {
+        by_name
+            .entry(name.to_lowercase())
+            .and_modify(|app| app.id = format!("{},{id}", app.id))
+            .or_insert(AudioApp {
+                id: id.to_string(),
+                name,
+                device_id: None,
+            });
+    }
+    by_name.into_values().collect()
+}
+
+/// The stream node ids in an app id ("41" or "41,57").
+pub fn stream_ids(app_id: &str) -> Result<Vec<u32>, HostError> {
+    let ids: Result<Vec<u32>, _> = app_id.split(',').map(|s| s.trim().parse()).collect();
+    match ids {
+        Ok(ids) if !ids.is_empty() => Ok(ids),
+        _ => Err(HostError::new(format!("not an app id: {app_id}"))),
+    }
+}
+
 /// Converts little-endian `f32` bytes into samples, as many as fit in `out`. Returns the count.
 pub fn bytes_to_samples(bytes: &[u8], out: &mut [f32]) -> usize {
     let n = (bytes.len() / 4).min(out.len());
@@ -200,6 +227,20 @@ mod tests {
         );
         assert!(!is_loopback(&devices, "nothing"));
         assert!(devices_from_node(Some("Stream/Output/Audio"), Some("app"), None, None).is_empty());
+    }
+
+    #[test]
+    fn streams_group_by_app() {
+        let apps = group_streams([
+            (41, "Firefox".into()),
+            (57, "firefox".into()),
+            (60, "Discord".into()),
+        ]);
+        assert_eq!(apps.len(), 2);
+        assert_eq!(apps[0].name, "Discord");
+        assert_eq!(apps[1].id, "41,57");
+        assert_eq!(stream_ids("41,57").unwrap(), vec![41, 57]);
+        assert!(stream_ids("firefox").is_err());
     }
 
     #[test]
