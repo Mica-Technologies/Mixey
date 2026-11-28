@@ -114,7 +114,7 @@ impl Processor for Rnnoise {
             self.position = 0;
             self.was_enabled = true;
         }
-        for frame in block.chunks_exact_mut(FRAME_CHANNELS) {
+        for frame in block.as_chunks_mut::<FRAME_CHANNELS>().0.iter_mut() {
             let i = self.position;
             match self.mode {
                 ChannelMode::Mono => {
@@ -234,7 +234,9 @@ mod tests {
             ChannelMode::Stereo => rms(signal),
             ChannelMode::Mono => {
                 let mono: Vec<f32> = signal
-                    .chunks_exact(FRAME_CHANNELS)
+                    .as_chunks::<FRAME_CHANNELS>()
+                    .0
+                    .iter()
                     .map(|f| (f[0] + f[1]) * 0.5)
                     .collect();
                 rms(&mono)

@@ -552,8 +552,10 @@ impl Engine {
                     }
                 } else {
                     for (o, i) in out
-                        .chunks_exact_mut(FRAME_CHANNELS)
-                        .zip(input.chunks_exact(FRAME_CHANNELS))
+                        .as_chunks_mut::<FRAME_CHANNELS>()
+                        .0
+                        .iter_mut()
+                        .zip(input.as_chunks::<FRAME_CHANNELS>().0)
                     {
                         let g = smoother.next(target);
                         for (o, i) in o.iter_mut().zip(i) {

@@ -137,7 +137,7 @@ pub fn stream_ids(app_id: &str) -> Result<Vec<u32>, HostError> {
 /// Converts little-endian `f32` bytes into samples, as many as fit in `out`. Returns the count.
 pub fn bytes_to_samples(bytes: &[u8], out: &mut [f32]) -> usize {
     let n = (bytes.len() / 4).min(out.len());
-    for (sample, chunk) in out[..n].iter_mut().zip(bytes.chunks_exact(4)) {
+    for (sample, chunk) in out[..n].iter_mut().zip(bytes.as_chunks::<4>().0.iter()) {
         *sample = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
     }
     n
@@ -146,7 +146,7 @@ pub fn bytes_to_samples(bytes: &[u8], out: &mut [f32]) -> usize {
 /// Writes samples as little-endian `f32` bytes. Returns the number of bytes written.
 pub fn samples_to_bytes(samples: &[f32], out: &mut [u8]) -> usize {
     let n = samples.len().min(out.len() / 4);
-    for (chunk, sample) in out.chunks_exact_mut(4).zip(&samples[..n]) {
+    for (chunk, sample) in out.as_chunks_mut::<4>().0.iter_mut().zip(&samples[..n]) {
         chunk.copy_from_slice(&sample.to_le_bytes());
     }
     n * 4

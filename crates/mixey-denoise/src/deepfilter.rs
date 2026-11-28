@@ -80,7 +80,7 @@ impl DeepFilter {
 
 impl Processor for DeepFilter {
     fn process(&mut self, block: &mut [f32]) {
-        for frame in block.chunks_exact_mut(FRAME_CHANNELS) {
+        for frame in block.as_chunks_mut::<FRAME_CHANNELS>().0.iter_mut() {
             let i = self.position;
             match self.mode {
                 ChannelMode::Mono => {

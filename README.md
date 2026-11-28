@@ -485,7 +485,7 @@ driver. VB-Cable is the easiest free option; Virtual Audio Cable and Voicemeeter
 
 ## Building from source
 
-Requirements: [Rust](https://rustup.rs) 1.85 or newer, and a C++14 compiler for the voice
+Requirements: [Rust](https://rustup.rs) 1.88 or newer, and a C++14 compiler for the voice
 changer: on Windows the MSVC build tools that `rustup` offers to install, on Linux `g++` or
 `clang++`.
 

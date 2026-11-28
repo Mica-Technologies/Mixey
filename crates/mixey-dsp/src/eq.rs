@@ -271,7 +271,7 @@ impl Processor for ParametricEq {
     fn process(&mut self, block: &mut [f32]) {
         self.refresh();
         let target = self.preamp_target;
-        for frame in block.chunks_exact_mut(FRAME_CHANNELS) {
+        for frame in block.as_chunks_mut::<FRAME_CHANNELS>().0.iter_mut() {
             let pre = self.preamp.next(target);
             for (ch, sample) in frame.iter_mut().enumerate() {
                 let mut x = *sample * pre;
@@ -301,7 +301,7 @@ mod tests {
         let mut peak = 0.0f32;
         let mut n = 0usize;
         for blk in 0..100 {
-            for frame in block.chunks_exact_mut(FRAME_CHANNELS) {
+            for frame in block.as_chunks_mut::<FRAME_CHANNELS>().0.iter_mut() {
                 let x = (2.0 * std::f32::consts::PI * freq * n as f32 / SR as f32).sin() * 0.25;
                 frame.fill(x);
                 n += 1;

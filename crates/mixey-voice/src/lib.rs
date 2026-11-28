@@ -452,7 +452,7 @@ impl Processor for VoiceChanger {
             for (m, frame) in self
                 .mono_in
                 .iter_mut()
-                .zip(chunk.chunks_exact(FRAME_CHANNELS))
+                .zip(chunk.as_chunks::<FRAME_CHANNELS>().0.iter())
             {
                 *m = (frame[0] + frame[1]) * 0.5;
             }
@@ -465,7 +465,7 @@ impl Processor for VoiceChanger {
 
             for (x, frame) in self.mono_out[..frames]
                 .iter_mut()
-                .zip(chunk.chunks_exact_mut(FRAME_CHANNELS))
+                .zip(chunk.as_chunks_mut::<FRAME_CHANNELS>().0.iter_mut())
             {
                 let mut y = *x;
                 if s.ring_hz > 0.0 && s.ring_mix > 0.0 {

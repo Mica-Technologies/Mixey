@@ -288,7 +288,12 @@ impl DriftReader {
             }
         }
 
-        for (n, frame) in out.chunks_exact_mut(FRAME_CHANNELS).enumerate() {
+        for (n, frame) in out
+            .as_chunks_mut::<FRAME_CHANNELS>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
             let i = self.pos.floor() as usize;
             if i + HALF >= self.len {
                 self.pull();
@@ -415,7 +420,9 @@ mod tests {
     /// has only four samples per cycle, so its sample peak swings 3 dB with phase.)
     fn window_rms_db(signal: &[f32]) -> Vec<f32> {
         signal
-            .chunks_exact(960 * FRAME_CHANNELS)
+            .as_chunks::<{ 960 * FRAME_CHANNELS }>()
+            .0
+            .iter()
             .map(|w| {
                 let power = w.iter().step_by(2).map(|s| s * s).sum::<f32>() / 960.0;
                 10.0 * power.max(1e-18).log10()

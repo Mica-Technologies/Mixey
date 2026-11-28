@@ -312,7 +312,9 @@ fn capture_loop(
             if let Ok(mut chunk) = sink.write_chunk(fit) {
                 let (a, b) = chunk.as_mut_slices();
                 let mut source = bytes[..fit * 4]
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]));
                 for slot in a.iter_mut().chain(b.iter_mut()) {
                     *slot = source.next().unwrap_or(0.0);
@@ -367,7 +369,7 @@ fn render_loop(
         }
         let n = space.min(frames) * FRAME_CHANNELS;
         source(&mut samples[..n]);
-        for (dst, s) in bytes.chunks_exact_mut(4).zip(&samples[..n]) {
+        for (dst, s) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(&samples[..n]) {
             dst.copy_from_slice(&s.to_le_bytes());
         }
         render

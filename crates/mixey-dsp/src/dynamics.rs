@@ -156,7 +156,7 @@ impl Processor for Gate {
         // Peak detector with a 10 ms decay, so the gate follows speech, not each waveform cycle.
         let detector = time_coeff(10.0, self.sample_rate);
 
-        for frame in block.chunks_exact_mut(FRAME_CHANNELS) {
+        for frame in block.as_chunks_mut::<FRAME_CHANNELS>().0.iter_mut() {
             let level = frame_peak(frame);
             self.envelope = level.max(self.envelope * detector);
             if self.envelope >= open_level {
@@ -337,7 +337,7 @@ impl Processor for Compressor {
         let makeup = c.makeup_db.get();
         let mut deepest = 0.0f32;
 
-        for frame in block.chunks_exact_mut(FRAME_CHANNELS) {
+        for frame in block.as_chunks_mut::<FRAME_CHANNELS>().0.iter_mut() {
             // Hold waveform peaks for the release time so the compressor reacts to the level,
             // not to each sample of a waveform passing through zero.
             self.level = frame_peak(frame).max(self.level * release);
@@ -388,7 +388,7 @@ impl Limiter {
 
 impl Processor for Limiter {
     fn process(&mut self, block: &mut [f32]) {
-        for frame in block.chunks_exact_mut(FRAME_CHANNELS) {
+        for frame in block.as_chunks_mut::<FRAME_CHANNELS>().0.iter_mut() {
             let peak = frame_peak(frame);
             let needed = if peak > self.ceiling {
                 self.ceiling / peak
